@@ -12,7 +12,13 @@ from aaarchive import __version__
 from aaarchive.acquisition import AcquisitionService
 from aaarchive.errors import InputValidationError, WorkspaceError
 from aaarchive.links import LinkFilter, LinkService
-from aaarchive.workspace import Workspace
+from aaarchive.parsing.models import ParsePage
+from aaarchive.parsing.registry import default_adapter_registry
+from aaarchive.parsing.repository import ParseRepository
+from aaarchive.parsing.service import ParseService
+from aaarchive.workspace import Workspace, migrate_workspace
+
+_PAGE_KINDS = ("board_index", "thread", "aggregator_index", "aggregator_article", "unknown")
 
 
 def create_acquisition_service(workspace: Workspace) -> AcquisitionService:
@@ -36,6 +42,32 @@ def build_parser() -> argparse.ArgumentParser:
     project_init.add_argument("--name", required=True)
     project_status = project_commands.add_parser("status", help="workspaceの状態を表示する")
     project_status.add_argument("--workspace", type=Path, required=True)
+    project_migrate = project_commands.add_parser("migrate", help="workspace schemaを明示移行する")
+    project_migrate.add_argument("--workspace", type=Path, required=True)
+
+    adapters = commands.add_parser("adapters", help="サイト解析adapterを表示する")
+    adapter_commands = adapters.add_subparsers(dest="adapter_command", required=True)
+    adapter_commands.add_parser("list", help="登録済みadapterを表示する")
+
+    parse = commands.add_parser("parse", help="保存済みfetchを解析する")
+    parse.add_argument("--workspace", type=Path, required=True)
+    parse.add_argument("--fetch-id", type=int, required=True)
+    parse.add_argument("--kind", "--page-kind", dest="page_kind", choices=_PAGE_KINDS)
+    parse.add_argument("--adapter")
+    parse.add_argument("--encoding")
+    parse.add_argument("--refresh", action="store_true")
+
+    parsed = commands.add_parser("parsed", help="保存済み解析結果を読み取る")
+    parsed_commands = parsed.add_subparsers(dest="parsed_command", required=True)
+    parsed_list = parsed_commands.add_parser("list", help="解析結果をページング表示する")
+    parsed_list.add_argument("--workspace", type=Path, required=True)
+    parsed_list.add_argument("--fetch-id", type=int)
+    _add_page_arguments(parsed_list)
+    parsed_show = parsed_commands.add_parser("show", help="解析結果をページング表示する")
+    parsed_show.add_argument("--workspace", type=Path, required=True)
+    parsed_show.add_argument("--parse-id", type=int, required=True)
+    _add_page_arguments(parsed_show)
+    parsed_show.add_argument("--include-body", action="store_true")
 
     source = commands.add_parser("source", help="情報源を管理する")
     source_commands = source.add_subparsers(dest="source_command", required=True)
@@ -123,6 +155,66 @@ def _dispatch(arguments: argparse.Namespace) -> tuple[dict[str, object], int]:
     if arguments.command == "project" and arguments.project_command == "status":
         workspace = Workspace.open(arguments.workspace)
         return {"status": "succeeded", "workspace": asdict(workspace.status())}, 0
+    if arguments.command == "project" and arguments.project_command == "migrate":
+        migrated = migrate_workspace(arguments.workspace)
+        return {
+            "status": "succeeded",
+            "migrated": migrated,
+            "schema_version": 2,
+        }, 0
+    if arguments.command == "adapters" and arguments.adapter_command == "list":
+        adapters = default_adapter_registry().list_adapters()
+        return {"status": "succeeded", "adapters": [asdict(adapter) for adapter in adapters]}, 0
+    if arguments.command == "parse":
+        workspace = Workspace.open(arguments.workspace)
+        result = ParseService(workspace).parse_fetch(
+            arguments.fetch_id,
+            page_kind=arguments.page_kind,
+            adapter_id=arguments.adapter,
+            encoding=arguments.encoding,
+            refresh=arguments.refresh,
+        )
+        repository = ParseRepository(workspace)
+        diagnostics = repository.get_diagnostics(result.record.id)
+        payload: dict[str, object] = {
+            "status": result.record.status,
+            "parse": asdict(result.record),
+            "reused": result.reused,
+            "diagnostics": [asdict(diagnostic) for diagnostic in diagnostics],
+        }
+        return payload, 0 if result.record.status == "succeeded" else 1
+    if arguments.command == "parsed" and arguments.parsed_command == "list":
+        workspace = Workspace.open(arguments.workspace)
+        records = ParseRepository(workspace).list_parses(
+            fetch_id=arguments.fetch_id,
+            limit=arguments.limit,
+            offset=arguments.offset,
+        )
+        return {
+            "status": "succeeded",
+            "parses": [asdict(record) for record in records],
+            **_page_metadata(arguments.limit, arguments.offset, len(records)),
+        }, 0
+    if arguments.command == "parsed" and arguments.parsed_command == "show":
+        workspace = Workspace.open(arguments.workspace)
+        repository = ParseRepository(workspace)
+        record = repository.get_parse(arguments.parse_id)
+        if record is None:
+            return {"status": "not_found", "parse_id": arguments.parse_id}, 1
+        page = repository.get_page(
+            arguments.parse_id,
+            limit=arguments.limit,
+            offset=arguments.offset,
+            include_body=arguments.include_body,
+        )
+        if page is None:
+            return {"status": "not_found", "parse_id": arguments.parse_id}, 1
+        return {
+            "status": "succeeded",
+            "parse": asdict(record),
+            "page": _page_dict(page, arguments.include_body),
+            **_page_metadata(arguments.limit, arguments.offset, _page_item_count(page)),
+        }, 0
     if arguments.command == "source" and arguments.source_command == "add":
         workspace = Workspace.open(arguments.workspace)
         seed = workspace.add_source(arguments.url, arguments.kind)
@@ -163,6 +255,37 @@ def _add_link_filter_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--exclude-text", action="append", default=[])
     parser.add_argument("--same-host", action="store_true")
     parser.add_argument("--limit", type=int, default=200)
+
+
+def _add_page_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--limit", type=int, default=50)
+    parser.add_argument("--offset", type=int, default=0)
+
+
+def _page_metadata(limit: int, offset: int, returned: int) -> dict[str, int | None]:
+    return {
+        "limit": limit,
+        "offset": offset,
+        "returned": returned,
+        "next_offset": offset + returned if returned == limit else None,
+    }
+
+
+def _page_dict(page: ParsePage, include_body: bool) -> dict[str, object]:
+    payload = asdict(page)
+    if not include_body:
+        for post in payload["posts"]:
+            post.pop("body", None)
+    return payload
+
+
+def _page_item_count(page: ParsePage) -> int:
+    payload = asdict(page)
+    for field in ("posts", "board_entries", "index_entries"):
+        entries = payload[field]
+        if entries:
+            return len(entries)
+    return 0
 
 
 def _filters(arguments: argparse.Namespace) -> LinkFilter:

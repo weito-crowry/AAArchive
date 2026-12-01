@@ -6,7 +6,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from aaarchive.database import connect_database, create_schema, ensure_supported_schema
+from aaarchive.database import (
+    connect_database,
+    create_schema,
+    ensure_supported_schema,
+    migrate_schema,
+)
 from aaarchive.errors import (
     InputValidationError,
     UnsupportedSchemaError,
@@ -24,6 +29,16 @@ from aaarchive.models import (
 SEED_KINDS = frozenset(
     {"aggregator_index", "aggregator_article", "board_index", "thread", "unknown"}
 )
+
+
+def migrate_workspace(root: Path) -> bool:
+    """既存workspaceの既知schemaを明示migrationし、変更したかを返す。"""
+    workspace_root = root.expanduser().resolve()
+    db_path = workspace_root / "archive.sqlite3"
+    if not db_path.is_file():
+        raise WorkspaceError("workspace database was not found")
+    with connect_database(db_path) as connection:
+        return migrate_schema(connection)
 
 
 def timestamp(value: datetime | None = None) -> str:
@@ -76,7 +91,7 @@ class Workspace:
                     "SELECT id, name, created_at FROM projects ORDER BY rowid LIMIT 1"
                 ).fetchone()
                 if row is None:
-                    raise UnsupportedSchemaError("workspace schema v1 has no project")
+                    raise UnsupportedSchemaError("workspace schema v2 has no project")
                 project = _project_from_row(row)
                 if project.name != cleaned_name:
                     raise WorkspaceConflictError("workspace already belongs to a different project")
@@ -86,7 +101,7 @@ class Workspace:
 
     @classmethod
     def open(cls, root: Path) -> Workspace:
-        """既存のschema v1 workspaceを開く。"""
+        """既存のschema v2 workspaceを開く。"""
         workspace_root = root.expanduser().resolve()
         db_path = workspace_root / "archive.sqlite3"
         if not db_path.is_file():

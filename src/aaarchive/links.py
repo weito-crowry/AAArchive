@@ -91,6 +91,14 @@ class LinkQueryResult:
     truncated_count: int
 
 
+@dataclass(frozen=True)
+class HTMLDecodeResult:
+    text: str
+    encoding: str
+    source: str
+    warnings: tuple[str, ...]
+
+
 def parse_html_links(
     content: bytes,
     *,
@@ -122,16 +130,38 @@ def parse_html_links(
 
 def decode_html(content: bytes, *, charset_hint: str | None = None) -> tuple[str, str, list[str]]:
     """HTTP/header/meta/BOMと検出結果を使い、文字を黙って捨てずに復号する。"""
+    result = decode_html_detailed(content, charset_hint=charset_hint)
+    return result.text, result.encoding, list(result.warnings)
+
+
+def decode_html_detailed(
+    content: bytes,
+    *,
+    charset_hint: str | None = None,
+    encoding_override: str | None = None,
+) -> HTMLDecodeResult:
+    """I1のstrict decoderを共有し、採用encodingの根拠も返す。"""
     candidates: list[tuple[str, str]] = []
     warnings: list[str] = []
     bom = _bom_encoding(content)
     if bom is not None:
         candidates.append((bom, "bom"))
+    if encoding_override:
+        candidates.append((encoding_override.strip().strip("\"'"), "override"))
     if charset_hint:
         candidates.append((charset_hint.strip().strip("\"'"), "http"))
     meta_charset = _meta_charset(content[:8192])
     if meta_charset:
         candidates.append((meta_charset, "meta"))
+
+    declared_encodings: set[str] = set()
+    for label, _ in candidates:
+        try:
+            declared_encodings.add(codecs.lookup(label).name)
+        except LookupError:
+            pass
+    if len(declared_encodings) > 1:
+        warnings.append("charset_declaration_conflict")
 
     seen: set[str] = set()
     for label, source in candidates:
@@ -144,12 +174,19 @@ def decode_html(content: bytes, *, charset_hint: str | None = None) -> tuple[str
             continue
         seen.add(canonical)
         try:
-            return content.decode(canonical, errors="strict"), canonical, warnings
+            return HTMLDecodeResult(
+                content.decode(canonical, errors="strict"),
+                canonical,
+                source,
+                tuple(warnings),
+            )
         except LookupError, UnicodeDecodeError:
             warnings.append(f"{source}_charset_decode_failed")
 
     try:
-        return content.decode("utf-8", errors="strict"), "utf-8", warnings
+        return HTMLDecodeResult(
+            content.decode("utf-8", errors="strict"), "utf-8", "utf-8", tuple(warnings)
+        )
     except UnicodeDecodeError:
         pass
     try:
@@ -159,7 +196,12 @@ def decode_html(content: bytes, *, charset_hint: str | None = None) -> tuple[str
     if match is not None:
         try:
             detected_encoding = codecs.lookup(match.encoding).name
-            return content.decode(detected_encoding, errors="strict"), detected_encoding, warnings
+            return HTMLDecodeResult(
+                content.decode(detected_encoding, errors="strict"),
+                detected_encoding,
+                "detected",
+                tuple(warnings),
+            )
         except LookupError, UnicodeDecodeError:
             warnings.append("detected_charset_decode_failed")
     raise HTMLDecodeError("HTML bytes could not be decoded without data loss")
