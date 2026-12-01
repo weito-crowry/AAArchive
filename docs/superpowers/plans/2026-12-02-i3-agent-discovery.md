@@ -128,4 +128,4 @@
 - [x] Run `uv run pytest -n auto` (113 passed, 8 workers, exit 0), `uv run pytest -n 0` (113 passed, exit 0), and focused I3-related tests (44 passed, exit 0).
 - [x] Run worktree and stage-0 code-size inspection (54 Python files, each exit 0); run `git diff --check` and `git diff --cached --check` (each exit 0).
 - [x] Confirm the explicit staged file list contains only code, tests, documentation, and lock/config files; no real project content, secrets, or ignored smoke workspace files are staged.
-- [ ] Commit the I3-A/B changes and push only `codex/aaarchive-i3-agent-discovery`; do not merge or update main.
+- [x] Commit the I3-A/B changes (`f76b423d2eb2b49ce732410bc73fc50dda981ac6`) and push only `codex/aaarchive-i3-agent-discovery`; do not merge or update main.
