@@ -1,0 +1,42 @@
+# Python environments and bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Build and quality-tool output
+/build/
+/dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local settings and credentials
+/.env
+/.env.*
+!/.env.example
+/secrets/
+/credentials/
+
+# Local source material, workspaces, databases, and generated output
+/archive/
+/data/
+/workspace/
+/output/
+/generated/
+*.db
+*.sqlite
+*.sqlite3
+*.db-shm
+*.db-wal
+*.sqlite-shm
+*.sqlite-wal
+!tests/fixtures/**/*.db
+!tests/fixtures/**/*.sqlite
+!tests/fixtures/**/*.sqlite3
+
+# Temporary implementation-plan workspaces
+.superpowers/
