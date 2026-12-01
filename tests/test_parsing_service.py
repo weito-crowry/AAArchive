@@ -148,3 +148,26 @@ def test_repository_returns_typed_page_and_allows_body_opt_in(tmp_path: Path) ->
     assert summary == result.record
     assert bodyless is not None and bodyless.index_entries[0].title == "EC 01"
     assert full is not None and full.page_kind == "aggregator_index"
+
+
+def test_fc2_parse_persists_present_empty_and_missing_body_states(tmp_path: Path) -> None:
+    url = "https://yarucha.blog.fc2.com/blog-entry-123.html"
+    html = b"""<html><title>Fixture</title><div class="aa">
+<dt>1 Name: Writer 2012/03/04 10:20:30 ID:first</dt><dd>body</dd>
+<dt>2 Name: Writer 2012/03/04 10:21:30 ID:second</dt><dd></dd>
+<dt>3 Name: Writer 2012/03/04 10:22:30 ID:third</dt>
+</div></html>"""
+    workspace, fetch = _workspace_with_fetch(tmp_path, url, html)
+
+    result = ParseService(workspace).parse_fetch(fetch.id)
+
+    assert result.record.status == "partial"
+    with connect_database(workspace.db_path) as connection:
+        states = [
+            str(row[0])
+            for row in connection.execute(
+                "SELECT body_state FROM listed_posts WHERE parse_id = ? ORDER BY ordinal",
+                (result.record.id,),
+            )
+        ]
+    assert states == ["present", "empty", "missing"]

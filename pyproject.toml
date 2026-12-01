@@ -11,6 +11,11 @@ dependencies = [
     "beautifulsoup4>=4.14.3,<5",
     "charset-normalizer>=3.5,<4",
     "httpx>=0.29,<1",
+    "httpx2>=2.10,<3",
+    "mcp>=2,<3",
+    "pyjwt[crypto]>=2.10,<3",
+    "starlette>=0.46,<2",
+    "uvicorn>=0.34,<1",
 ]
 
 [project.scripts]

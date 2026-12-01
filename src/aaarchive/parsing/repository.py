@@ -15,6 +15,7 @@ from aaarchive.parsing.models import (
     ParsePage,
     ParseRecord,
     ParseStatus,
+    PostBodyState,
     PostObservation,
     PostReference,
     SourceLinkCandidate,
@@ -164,6 +165,17 @@ class ParseRepository:
                 ).fetchall()
         return tuple(_parse_record(row) for row in rows)
 
+    def count_parses(self, *, fetch_id: int | None = None) -> int:
+        with connect_database(self.workspace.db_path) as connection:
+            ensure_supported_schema(connection)
+            if fetch_id is None:
+                row = connection.execute("SELECT COUNT(*) FROM parse_records").fetchone()
+            else:
+                row = connection.execute(
+                    "SELECT COUNT(*) FROM parse_records WHERE fetch_id = ?", (fetch_id,)
+                ).fetchone()
+        return 0 if row is None else int(row[0])
+
     def get_parse(self, parse_id: int) -> ParseRecord | None:
         with connect_database(self.workspace.db_path) as connection:
             ensure_supported_schema(connection)
@@ -259,9 +271,10 @@ class ParseRepository:
             cursor = connection.execute(
                 """INSERT INTO post_observations (
                     parse_id, post_id, ordinal, original_number, number_raw, header_raw,
-                    name_raw, trip, email, datetime_raw, datetime_iso, uid, body, locator, deleted
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                _post_values(parse_id, post_id, post),
+                    name_raw, trip, email, datetime_raw, datetime_iso, uid, body, locator,
+                    deleted, body_state
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (*_post_values(parse_id, post_id, post), _body_state(post)),
             )
             if cursor.lastrowid is None:
                 raise WorkspaceError("post observation could not be inserted")
@@ -332,8 +345,9 @@ class ParseRepository:
             connection.execute(
                 """INSERT INTO listed_posts (
                     parse_id, article_id, ordinal, original_number, number_raw, header_raw,
-                    name_raw, trip, email, datetime_raw, datetime_iso, uid, body, locator
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    name_raw, trip, email, datetime_raw, datetime_iso, uid, body, locator,
+                    body_state
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (parse_id, article_id, *cls._listed_post_values(post)),
             )
             for ordinal, reference in enumerate(post.references, start=1):
@@ -370,6 +384,7 @@ class ParseRepository:
             post.uid,
             post.body,
             post.locator,
+            _body_state(post),
         )
 
     @staticmethod
@@ -686,6 +701,9 @@ def _post_values(parse_id: int, post_id: int | None, post: PostObservation) -> t
 def _post_from_row(
     row: sqlite3.Row, references: tuple[PostReference, ...], include_body: bool
 ) -> PostObservation:
+    body_state = (
+        cast(PostBodyState, str(row["body_state"])) if "body_state" in row.keys() else "unknown"
+    )
     return PostObservation(
         int(row["ordinal"]),
         _optional_int(row["original_number"]),
@@ -701,7 +719,19 @@ def _post_from_row(
         _optional_string(row["locator"]),
         bool(row["deleted"]) if "deleted" in row.keys() else False,
         references,
+        body_state == "missing",
+        body_state,
     )
+
+
+def _body_state(post: PostObservation) -> PostBodyState:
+    if post.body_state not in (None, "unknown"):
+        return post.body_state
+    if post.deleted:
+        return "deleted"
+    if post.body_missing or post.body is None:
+        return "missing"
+    return "empty" if post.body == "" else "present"
 
 
 def _parse_record(row: sqlite3.Row) -> ParseRecord:

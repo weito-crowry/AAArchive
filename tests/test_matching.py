@@ -1,0 +1,275 @@
+from pathlib import Path
+from typing import cast
+
+from aaarchive.discovery.service import DiscoveryService
+from aaarchive.parsing.service import ParseService
+from aaarchive.raw_store import RawStore
+from aaarchive.workspace import Workspace
+
+_ARTICLE_URL = "https://yarucha.blog.fc2.com/blog-entry-456.html"
+_THREAD_URL = "https://jbbs.shitaraba.net/bbs/read.cgi/otaku/12368/1700000001/"
+_THREAD_URL_2 = "https://jbbs.shitaraba.net/bbs/read.cgi/otaku/12368/1700000002/"
+_STAMP = "2026-12-02T00:00:00+00:00"
+
+
+def _parse(workspace: Workspace, url: str, html: str, *, refresh: bool = False) -> int:
+    artifact = RawStore(workspace.root).store(html.encode("utf-8"))
+    fetch = workspace.record_fetch(
+        source_kind="http",
+        requested_url=url,
+        final_url=url,
+        import_name=None,
+        started_at=_STAMP,
+        finished_at=_STAMP,
+        status="succeeded",
+        artifact=artifact,
+    )
+    return ParseService(workspace).parse_fetch(fetch.id, refresh=refresh).record.id
+
+
+def _article(posts: str) -> str:
+    return f'<html><title>Fixture article</title><div class="aa">{posts}</div></html>'
+
+
+def _thread(posts: str, title: str = "Fixture thread") -> str:
+    return f"<html><title>{title}</title>{posts}</html>"
+
+
+def test_exact_body_and_metadata_produce_a_mechanical_match(tmp_path: Path) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "照合fixture")
+    body = "This is a long fictional passage with enough detail to distinguish it."
+    article_id = _parse(
+        workspace,
+        _ARTICLE_URL,
+        _article(
+            f"""<dt>7 名前: Writer ◆TripA 2024/01/02(火) 12:00:00 ID:UID7</dt>
+            <dd>{body}</dd>"""
+        ),
+    )
+    thread_id = _parse(
+        workspace,
+        _THREAD_URL,
+        _thread(
+            f"""<dt>7 名前: Writer ◆TripA 2024/01/02(火) 12:00:00 ID:UID7</dt>
+            <dd>{body}</dd>"""
+        ),
+    )
+
+    service = DiscoveryService(workspace)
+    run = service.match_article(article_id, [thread_id])
+    result = service.get_match(run.id)
+
+    assert run.status == "succeeded"
+    assert run.summary["matched"] == 1
+    assert len(result.candidates.items) == 1
+    assert result.candidates.items[0].mechanical_status == "matched"
+    assert result.candidates.items[0].evidence["body_exact"] is True
+    assert result.candidates.items[0].evidence["uid_match"] is True
+
+
+def test_short_same_number_and_competing_threads_remain_ambiguous(tmp_path: Path) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "弱い照合fixture")
+    article_id = _parse(
+        workspace,
+        _ARTICLE_URL,
+        _article("<dt>12 名前: Writer</dt><dd>Hi.</dd>"),
+    )
+    first = _parse(
+        workspace,
+        _THREAD_URL,
+        _thread("<dt>12 名前: Other</dt><dd>Hi.</dd>"),
+    )
+    second = _parse(
+        workspace,
+        _THREAD_URL_2,
+        _thread("<dt>12 名前: Other</dt><dd>Hi.</dd>", "Other thread"),
+    )
+
+    service = DiscoveryService(workspace)
+    run = service.match_article(article_id, [first, second])
+    result = service.get_match(run.id)
+
+    assert run.summary["matched"] == 0
+    assert run.summary["ambiguous"] == 1
+    assert len(result.candidates.items) == 2
+    assert {item.mechanical_status for item in result.candidates.items} == {"ambiguous"}
+    assert all(item.evidence["body_informative"] is False for item in result.candidates.items)
+
+
+def test_newline_and_unicode_normalization_is_weak_evidence(tmp_path: Path) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "正規化fixture")
+    article_id = _parse(
+        workspace,
+        _ARTICLE_URL,
+        _article("<dt>7 名前: Writer</dt><dd>Café\nbody</dd>"),
+    )
+    thread_id = _parse(
+        workspace,
+        _THREAD_URL,
+        _thread("<dt>7 名前: Writer</dt><dd>Cafe\u0301\r\nbody</dd>"),
+    )
+
+    service = DiscoveryService(workspace)
+    run = service.match_article(article_id, [thread_id])
+    result = service.get_match(run.id)
+
+    assert run.summary["matched"] == 0
+    assert result.candidates.items[0].mechanical_status == "ambiguous"
+    assert result.candidates.items[0].evidence["body_exact"] is False
+    assert result.candidates.items[0].evidence["body_normalized"] is True
+
+
+def test_metadata_contradiction_is_recorded_even_with_exact_body(tmp_path: Path) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "競合fixture")
+    body = "A distinctive fictional passage that should expose contradictory metadata."
+    article_id = _parse(
+        workspace,
+        _ARTICLE_URL,
+        _article(f"<dt>7 名前: Writer ◆TripA 2024/01/02 12:00:00 ID:UID7</dt><dd>{body}</dd>"),
+    )
+    thread_id = _parse(
+        workspace,
+        _THREAD_URL,
+        _thread(f"<dt>8 名前: Writer ◆TripB 2024/01/03 12:00:00 ID:UID8</dt><dd>{body}</dd>"),
+    )
+
+    service = DiscoveryService(workspace)
+    run = service.match_article(article_id, [thread_id])
+    result = service.get_match(run.id)
+
+    candidate = result.candidates.items[0]
+    assert candidate.mechanical_status == "conflict"
+    assert candidate.evidence["conflicts"] == ["number", "trip", "uid", "datetime"]
+
+
+def test_missing_and_empty_bodies_stay_distinct_in_match_evidence(tmp_path: Path) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "本文状態fixture")
+    article_id = _parse(
+        workspace,
+        _ARTICLE_URL,
+        _article("<dt>5 名前: Writer</dt><dd></dd><dt>6 名前: Writer</dt>"),
+    )
+    thread_id = _parse(
+        workspace,
+        _THREAD_URL,
+        _thread("<dt>5 名前: Writer</dt><dd></dd><dt>6 名前: Writer</dt>"),
+    )
+
+    service = DiscoveryService(workspace)
+    run = service.match_article(article_id, [thread_id])
+    result = service.get_match(run.id)
+
+    evidence = {item.evidence["listed_number"]: item.evidence for item in result.candidates.items}
+    assert evidence[5]["listed_body_state"] == "empty"
+    assert evidence[5]["original_body_state"] == "empty"
+    assert evidence[6]["listed_body_state"] == "missing"
+    assert evidence[6]["original_body_state"] == "missing"
+    assert result.run.summary["matched"] == 0
+
+
+def test_duplicate_observations_of_one_thread_are_grouped_and_decisions_are_versioned(
+    tmp_path: Path,
+) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "観測履歴fixture")
+    body = "One detailed fictional passage whose exact wording is distinctive."
+    article_id = _parse(
+        workspace,
+        _ARTICLE_URL,
+        _article(f"<dt>9 Writer ◆TripC 2024/02/03 04:05:06 ID:UID9</dt><dd>{body}</dd>"),
+    )
+    first = _parse(
+        workspace,
+        _THREAD_URL,
+        _thread(f"<dt>9 Writer ◆TripC 2024/02/03 04:05:06 ID:UID9</dt><dd>{body}</dd>"),
+    )
+    second = _parse(
+        workspace,
+        _THREAD_URL,
+        _thread(f"<dt>9 Writer ◆TripC 2024/02/03 04:05:06 ID:UID9</dt><dd>{body}</dd>"),
+        refresh=True,
+    )
+    service = DiscoveryService(workspace)
+
+    run = service.match_article(article_id, [first, second])
+    result = service.get_match(run.id)
+
+    assert run.summary["matched"] == 1
+    assert len(result.candidates.items) == 1
+    assert result.candidates.items[0].evidence["observation_ids"] == [1, 2]
+    assert result.candidates.items[0].evidence["listed_page_offset"] == 0
+    observation_evidence = cast(
+        list[dict[str, object]], result.candidates.items[0].evidence["observation_evidence"]
+    )
+    assert [item["parse_page_offset"] for item in observation_evidence] == [0, 0]
+    first_decision = service.decide_match(
+        result.candidates.items[0].id, "adopt", actor="agent", reason="Repeated exact evidence"
+    )
+    second_decision = service.decide_match(
+        result.candidates.items[0].id, "hold", actor="human", reason="Review before final selection"
+    )
+    history = service.get_match(result.run.id)
+
+    assert (first_decision.revision, second_decision.revision) == (1, 2)
+    assert [item.revision for item in history.candidates.items[0].decisions] == [1, 2]
+
+
+def test_candidate_addition_and_rerun_keep_the_previous_decision_history(tmp_path: Path) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "再照合履歴fixture")
+    body = "A distinctive passage preserved across two fictional thread candidates."
+    article_id = _parse(
+        workspace,
+        _ARTICLE_URL,
+        _article(f"<dt>11 Writer ◆TripE 2024/02/03 04:05:06 ID:UID11</dt><dd>{body}</dd>"),
+    )
+    first_thread = _parse(
+        workspace,
+        _THREAD_URL,
+        _thread(f"<dt>11 Writer ◆TripE 2024/02/03 04:05:06 ID:UID11</dt><dd>{body}</dd>"),
+    )
+    service = DiscoveryService(workspace)
+    previous_run = service.match_article(article_id, [first_thread])
+    previous_candidate = service.get_match(previous_run.id).candidates.items[0]
+    decision = service.decide_match(
+        previous_candidate.id,
+        "adopt",
+        actor="human",
+        reason="Accepted based on the evidence available at that time",
+    )
+
+    second_thread = _parse(
+        workspace,
+        _THREAD_URL_2,
+        _thread(
+            f"<dt>11 Writer ◆TripE 2024/02/03 04:05:06 ID:UID11</dt><dd>{body}</dd>",
+            "Competing thread",
+        ),
+    )
+    new_run = service.match_article(article_id, [first_thread, second_thread])
+    previous_history = service.get_match(previous_run.id)
+    new_history = service.get_match(new_run.id)
+
+    assert new_run.id != previous_run.id
+    assert new_run.summary["ambiguous"] == 1
+    assert previous_history.candidates.items[0].decisions[0].id == decision.id
+    assert all(not item.decisions for item in new_history.candidates.items)
+
+
+def test_partial_article_and_thread_parses_are_used_and_fingerprinted(tmp_path: Path) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "部分照合fixture")
+    article_id = _parse(
+        workspace,
+        _ARTICLE_URL,
+        _article("<dt>4 Writer ◆TripD 2024/01/02 12:00:00 ID:UID4</dt>"),
+    )
+    thread_id = _parse(
+        workspace,
+        _THREAD_URL,
+        _thread("<dt>4 Writer ◆TripD 2024/01/02 12:00:00 ID:UID4</dt>"),
+    )
+
+    service = DiscoveryService(workspace)
+    run = service.match_article(article_id, [thread_id])
+
+    assert run.status == "partial"
+    assert run.summary["matched"] == 1
+    assert run.input_fingerprint

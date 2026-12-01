@@ -109,6 +109,7 @@ class FC2ArticleAdapter:
                             page_url,
                             identity_resolver=thread_identity_from_url,
                         ),
+                        body_node is None,
                     )
                 )
         if not posts:

@@ -6,6 +6,7 @@ from typing import Literal
 PageKind = Literal["board_index", "thread", "aggregator_index", "aggregator_article", "unknown"]
 ParseStatus = Literal["succeeded", "partial", "failed", "unsupported"]
 DiagnosticSeverity = Literal["info", "warning", "error"]
+PostBodyState = Literal["present", "empty", "missing", "deleted", "unknown"]
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,8 @@ class PostObservation:
     locator: str | None = None
     deleted: bool = False
     references: tuple[PostReference, ...] = ()
+    body_missing: bool = False
+    body_state: PostBodyState | None = None
 
 
 @dataclass(frozen=True)

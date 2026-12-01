@@ -1,4 +1,4 @@
-"""SQLite v2 schema、明示migration、処理単位の接続管理。"""
+"""SQLite v3 schema、明示migration、処理単位の接続管理。"""
 
 import sqlite3
 from collections.abc import Iterator
@@ -8,7 +8,7 @@ from typing import Final
 
 from aaarchive.errors import UnsupportedSchemaError
 
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 BUSY_TIMEOUT_MS: Final = 5_000
 
 _SCHEMA_V1_STATEMENTS: Final[tuple[str, ...]] = (
@@ -226,6 +226,102 @@ _V2_TABLE_STATEMENTS: Final[tuple[str, ...]] = (
     )""",
 )
 
+_V3_TABLE_STATEMENTS: Final[tuple[str, ...]] = (
+    """ALTER TABLE post_observations ADD COLUMN body_state TEXT NOT NULL DEFAULT 'unknown'
+       CHECK (body_state IN ('present', 'empty', 'missing', 'deleted', 'unknown'))""",
+    """ALTER TABLE listed_posts ADD COLUMN body_state TEXT NOT NULL DEFAULT 'unknown'
+       CHECK (body_state IN ('present', 'empty', 'missing', 'deleted', 'unknown'))""",
+    """UPDATE post_observations
+       SET body_state = CASE
+           WHEN EXISTS (
+               SELECT 1 FROM parse_diagnostics AS d
+               WHERE d.parse_id = post_observations.parse_id
+                 AND d.code = 'post_body_missing'
+                 AND d.reference = 'dt:' || post_observations.ordinal
+           ) THEN 'missing'
+           WHEN deleted = 1 THEN 'deleted'
+           WHEN body = '' THEN 'empty'
+           ELSE 'present'
+       END""",
+    """UPDATE listed_posts
+       SET body_state = CASE
+           WHEN EXISTS (
+               SELECT 1 FROM parse_diagnostics AS d
+               WHERE d.parse_id = listed_posts.parse_id
+                 AND d.code = 'listed_post_body_missing'
+                 AND d.reference = 'dt:' || listed_posts.ordinal
+           ) THEN 'missing'
+           WHEN body = '' THEN 'empty'
+           ELSE 'present'
+       END""",
+    """CREATE TABLE discovery_candidates (
+        id INTEGER PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        url TEXT NOT NULL,
+        provider TEXT,
+        board_key TEXT,
+        thread_key TEXT,
+        status TEXT NOT NULL CHECK (
+            status IN (
+                'candidate', 'acquired', 'parsed', 'adopted', 'rejected', 'hold',
+                'acquire_failed'
+            )
+        ),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (project_id, url)
+    )""",
+    """CREATE TABLE candidate_evidence (
+        id INTEGER PRIMARY KEY,
+        candidate_id INTEGER NOT NULL REFERENCES discovery_candidates(id) ON DELETE CASCADE,
+        source_parse_id INTEGER REFERENCES parse_records(id),
+        listed_post_id INTEGER REFERENCES listed_posts(id),
+        post_observation_id INTEGER REFERENCES post_observations(id),
+        reference_url TEXT,
+        reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+        created_by TEXT NOT NULL CHECK (created_by IN ('agent', 'human', 'system')),
+        created_at TEXT NOT NULL,
+        CHECK (
+            source_parse_id IS NOT NULL OR listed_post_id IS NOT NULL
+            OR post_observation_id IS NOT NULL OR reference_url IS NOT NULL
+        )
+    )""",
+    """CREATE TABLE match_runs (
+        id INTEGER PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        article_parse_id INTEGER NOT NULL REFERENCES parse_records(id),
+        candidate_parse_ids_json TEXT NOT NULL,
+        rules_revision TEXT NOT NULL,
+        input_fingerprint TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('succeeded', 'partial', 'failed')),
+        summary_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (project_id, input_fingerprint)
+    )""",
+    """CREATE TABLE match_candidates (
+        id INTEGER PRIMARY KEY,
+        match_run_id INTEGER NOT NULL REFERENCES match_runs(id) ON DELETE CASCADE,
+        listed_post_id INTEGER NOT NULL REFERENCES listed_posts(id),
+        post_observation_id INTEGER REFERENCES post_observations(id),
+        mechanical_status TEXT NOT NULL CHECK (
+            mechanical_status IN ('matched', 'ambiguous', 'unmatched', 'conflict')
+        ),
+        evidence_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (match_run_id, listed_post_id, post_observation_id)
+    )""",
+    """CREATE TABLE match_decisions (
+        id INTEGER PRIMARY KEY,
+        match_candidate_id INTEGER NOT NULL REFERENCES match_candidates(id),
+        decision TEXT NOT NULL CHECK (decision IN ('adopt', 'reject', 'hold')),
+        actor TEXT NOT NULL CHECK (actor IN ('agent', 'human')),
+        reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+        revision INTEGER NOT NULL CHECK (revision > 0),
+        created_at TEXT NOT NULL,
+        UNIQUE (match_candidate_id, revision)
+    )""",
+)
+
 _V1_REQUIRED_COLUMNS: Final[dict[str, frozenset[str]]] = {
     "projects": frozenset({"id", "name", "created_at"}),
     "source_seeds": frozenset({"id", "project_id", "url", "kind", "created_at"}),
@@ -367,6 +463,70 @@ _V2_REQUIRED_COLUMNS: Final[dict[str, frozenset[str]]] = {
 
 _V1_TABLE_NAMES: Final[frozenset[str]] = frozenset(_V1_REQUIRED_COLUMNS)
 _V2_TABLE_NAMES: Final[frozenset[str]] = frozenset(_V2_REQUIRED_COLUMNS)
+_V3_REQUIRED_COLUMNS: Final[dict[str, frozenset[str]]] = {
+    "discovery_candidates": frozenset(
+        {
+            "id",
+            "project_id",
+            "url",
+            "provider",
+            "board_key",
+            "thread_key",
+            "status",
+            "created_at",
+            "updated_at",
+        }
+    ),
+    "candidate_evidence": frozenset(
+        {
+            "id",
+            "candidate_id",
+            "source_parse_id",
+            "listed_post_id",
+            "post_observation_id",
+            "reference_url",
+            "reason",
+            "created_by",
+            "created_at",
+        }
+    ),
+    "match_runs": frozenset(
+        {
+            "id",
+            "project_id",
+            "article_parse_id",
+            "candidate_parse_ids_json",
+            "rules_revision",
+            "input_fingerprint",
+            "status",
+            "summary_json",
+            "created_at",
+        }
+    ),
+    "match_candidates": frozenset(
+        {
+            "id",
+            "match_run_id",
+            "listed_post_id",
+            "post_observation_id",
+            "mechanical_status",
+            "evidence_json",
+            "created_at",
+        }
+    ),
+    "match_decisions": frozenset(
+        {
+            "id",
+            "match_candidate_id",
+            "decision",
+            "actor",
+            "reason",
+            "revision",
+            "created_at",
+        }
+    ),
+}
+_V3_TABLE_NAMES: Final[frozenset[str]] = frozenset(_V3_REQUIRED_COLUMNS)
 
 
 @contextmanager
@@ -385,12 +545,13 @@ def connect_database(path: Path) -> Iterator[sqlite3.Connection]:
 def create_schema(
     connection: sqlite3.Connection, project_id: str, name: str, created_at: str
 ) -> None:
-    """空のversion 0 databaseをv2と作品1件で初期化する。"""
+    """空のversion 0 databaseをv3と作品1件で初期化する。"""
     try:
         connection.execute("BEGIN IMMEDIATE")
         for statement in _SCHEMA_V1_STATEMENTS:
             connection.execute(statement)
         _create_v2_tables(connection)
+        _create_v3_tables(connection)
         connection.execute(
             "INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)",
             (project_id, name, created_at),
@@ -403,20 +564,29 @@ def create_schema(
 
 
 def migrate_schema(connection: sqlite3.Connection) -> bool:
-    """既知のv1だけをv2へ一transactionで移行し、v2はそのまま返す。"""
+    """既知のv1/v2をv3へ一transactionで明示移行し、v3はそのまま返す。"""
     version_row = connection.execute("PRAGMA user_version").fetchone()
     version = int(version_row[0]) if version_row is not None else 0
     if version == SCHEMA_VERSION:
         ensure_supported_schema(connection)
         return False
-    if version != 1:
+    if version not in {1, 2}:
         raise UnsupportedSchemaError(
-            f"unsupported workspace schema version {version}; expected 1 or {SCHEMA_VERSION}"
+            f"unsupported workspace schema version {version}; expected 1, 2, or {SCHEMA_VERSION}"
         )
     try:
         connection.execute("BEGIN IMMEDIATE")
-        _validate_schema(connection, _V1_TABLE_NAMES, _V1_REQUIRED_COLUMNS, "v1")
-        _create_v2_tables(connection)
+        if version == 1:
+            _validate_schema(connection, _V1_TABLE_NAMES, _V1_REQUIRED_COLUMNS, "v1")
+            _create_v2_tables(connection)
+        else:
+            _validate_schema(
+                connection,
+                _V1_TABLE_NAMES | _V2_TABLE_NAMES,
+                _V1_REQUIRED_COLUMNS | _V2_REQUIRED_COLUMNS,
+                "v2",
+            )
+        _create_v3_tables(connection)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.commit()
     except Exception:
@@ -435,9 +605,9 @@ def ensure_supported_schema(connection: sqlite3.Connection) -> None:
         )
     _validate_schema(
         connection,
-        _V1_TABLE_NAMES | _V2_TABLE_NAMES,
-        _V1_REQUIRED_COLUMNS | _V2_REQUIRED_COLUMNS,
-        "v2",
+        _V1_TABLE_NAMES | _V2_TABLE_NAMES | _V3_TABLE_NAMES,
+        _V1_REQUIRED_COLUMNS | _V2_REQUIRED_COLUMNS | _V3_REQUIRED_COLUMNS,
+        "v3",
     )
 
 
@@ -450,6 +620,27 @@ def _create_v2_tables(connection: sqlite3.Connection) -> None:
         "CREATE INDEX idx_post_observations_parse ON post_observations(parse_id, ordinal)"
     )
     connection.execute("CREATE INDEX idx_listed_posts_article ON listed_posts(article_id, ordinal)")
+
+
+def _create_v3_tables(connection: sqlite3.Connection) -> None:
+    for statement in _V3_TABLE_STATEMENTS:
+        connection.execute(statement)
+    connection.execute(
+        "CREATE INDEX idx_discovery_candidates_project "
+        "ON discovery_candidates(project_id, status, id)"
+    )
+    connection.execute(
+        "CREATE INDEX idx_candidate_evidence_candidate ON candidate_evidence(candidate_id, id)"
+    )
+    connection.execute("CREATE INDEX idx_match_runs_project ON match_runs(project_id, id DESC)")
+    connection.execute(
+        "CREATE INDEX idx_match_candidates_run "
+        "ON match_candidates(match_run_id, listed_post_id, id)"
+    )
+    connection.execute(
+        "CREATE INDEX idx_match_decisions_candidate "
+        "ON match_decisions(match_candidate_id, revision DESC)"
+    )
 
 
 def _validate_schema(

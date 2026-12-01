@@ -10,7 +10,7 @@ from types import TracebackType
 import httpx
 
 from aaarchive.errors import ArtifactIntegrityError
-from aaarchive.http_acquisition import HTTPConfig, HTTPFetcher, HTTPFetchError
+from aaarchive.http_acquisition import HTTPConfig, HTTPFetcher, HTTPFetchError, URLValidator
 from aaarchive.links import LinkFilter, LinkService, apply_link_filters
 from aaarchive.models import AcquisitionResult, BatchAcquisitionResult, FetchRecord, RawArtifact
 from aaarchive.raw_store import RawStore
@@ -37,11 +37,13 @@ class AcquisitionService:
         request_interval_seconds: float = 1.0,
         max_redirects: int = 10,
         max_retry_after_seconds: float = 30.0,
+        url_validator: URLValidator | None = None,
     ) -> None:
         self.workspace = workspace
         self.raw_store = RawStore(workspace.root)
         self.clock = clock or (lambda: datetime.now(UTC))
         self.transport = transport
+        self.url_validator = url_validator
         self.http_config = HTTPConfig(
             timeout_seconds=timeout_seconds,
             max_attempts=max_attempts,
@@ -56,6 +58,7 @@ class AcquisitionService:
             clock=self.clock,
             monotonic=monotonic,
             sleep=sleep,
+            url_validator=url_validator,
         )
         self._http_client: httpx.Client | None = None
 
@@ -188,6 +191,8 @@ class AcquisitionService:
     def acquire_url(self, url: str, *, refresh: bool = False) -> AcquisitionResult:
         """HTTP(S) URLを取得し、正常本文だけを原本として保存する。"""
         requested_url = normalize_http_url(url)
+        if self.url_validator is not None:
+            self.url_validator(requested_url)
         started_at = timestamp(self.clock())
         if not refresh:
             previous = self.workspace.latest_success("http", requested_url)
