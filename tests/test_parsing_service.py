@@ -1,0 +1,150 @@
+from pathlib import Path
+
+import pytest
+
+from aaarchive.database import connect_database
+from aaarchive.errors import InputValidationError, WorkspaceError
+from aaarchive.models import FetchRecord
+from aaarchive.parsing.adapters.fc2 import FC2ArticleAdapter
+from aaarchive.parsing.adapters.r401 import R401IndexAdapter
+from aaarchive.parsing.models import ParseRecord
+from aaarchive.parsing.registry import AdapterRegistry, default_adapter_registry
+from aaarchive.parsing.repository import ParseRepository
+from aaarchive.parsing.service import ParseService
+from aaarchive.raw_store import RawStore
+from aaarchive.workspace import Workspace
+
+_URL = "https://rss.r401.net/yaruo/categories/15204"
+_HTML = b"""<html><title>Fixture</title><div class="item">
+<div class="item-name"><a href="https://yarucha.blog.fc2.com/blog-entry-1.html">EC 01</a></div>
+</div></html>"""
+
+
+def _workspace_with_fetch(
+    tmp_path: Path, url: str = _URL, content: bytes = _HTML
+) -> tuple[Workspace, FetchRecord]:
+    workspace = Workspace.init(tmp_path / "workspace", "解析試験")
+    artifact = RawStore(workspace.root).store(content)
+    fetch = workspace.record_fetch(
+        source_kind="http",
+        requested_url=url,
+        final_url=url,
+        import_name=None,
+        started_at="2026-12-02T00:00:00+00:00",
+        finished_at="2026-12-02T00:00:01+00:00",
+        status="succeeded",
+        artifact=artifact,
+        content_type="text/html; charset=utf-8",
+        charset_hint="utf-8",
+    )
+    return workspace, fetch
+
+
+def test_default_registry_keeps_index_and_article_hosts_separate() -> None:
+    registry = default_adapter_registry()
+
+    adapters = {adapter.adapter_id: adapter for adapter in registry.list_adapters()}
+
+    assert set(adapters) == {"shitaraba", "r401", "fc2_yarucha"}
+    assert adapters["r401"].page_kinds == ("aggregator_index",)
+    assert adapters["fc2_yarucha"].page_kinds == ("aggregator_article",)
+    assert isinstance(registry.by_id("fc2_yarucha"), FC2ArticleAdapter)
+    assert isinstance(registry.by_id("r401"), R401IndexAdapter)
+
+
+def test_same_input_reuses_parse_and_refresh_keeps_a_new_revision(tmp_path: Path) -> None:
+    workspace, fetch = _workspace_with_fetch(tmp_path)
+    adapter = R401IndexAdapter()
+    service = ParseService(workspace, AdapterRegistry((adapter,)))
+
+    first = service.parse_fetch(fetch.id)
+    reused = service.parse_fetch(fetch.id)
+    adapter.revision = "4"
+    revised = service.parse_fetch(fetch.id)
+    refreshed = service.parse_fetch(fetch.id, refresh=True)
+
+    assert first.record.id == reused.record.id
+    assert reused.reused is True
+    assert revised.record.id != first.record.id
+    assert revised.record.adapter_revision == "4"
+    assert refreshed.record.id != revised.record.id
+    assert refreshed.record.input_fingerprint == revised.record.input_fingerprint
+    with connect_database(workspace.db_path) as connection:
+        rows = connection.execute("SELECT id, status FROM parse_records ORDER BY id").fetchall()
+        assert len(rows) == 3
+        assert connection.execute("SELECT COUNT(*) FROM aggregate_index_entries").fetchone()[0] == 3
+
+
+def test_same_bytes_from_different_urls_have_distinct_parse_fingerprints(
+    tmp_path: Path,
+) -> None:
+    workspace, first_fetch = _workspace_with_fetch(tmp_path)
+    second_url = "https://rss.r401.net/yaruo/categories/15204?view=2"
+    artifact = RawStore(workspace.root).store(_HTML)
+    second_fetch = workspace.record_fetch(
+        source_kind="http",
+        requested_url=second_url,
+        final_url=second_url,
+        import_name=None,
+        started_at="2026-12-02T00:01:00+00:00",
+        finished_at="2026-12-02T00:01:01+00:00",
+        status="succeeded",
+        artifact=artifact,
+        content_type="text/html; charset=utf-8",
+        charset_hint="utf-8",
+    )
+    service = ParseService(workspace)
+
+    first = service.parse_fetch(first_fetch.id)
+    second = service.parse_fetch(second_fetch.id)
+
+    assert first.record.artifact_sha256 == second.record.artifact_sha256
+    assert first.record.input_fingerprint != second.record.input_fingerprint
+    assert first.record.id != second.record.id
+
+
+def test_failed_partial_and_unknown_inputs_are_not_silently_reused(tmp_path: Path) -> None:
+    workspace, fetch = _workspace_with_fetch(tmp_path, content=b"<html><title>Empty</title></html>")
+    service = ParseService(workspace)
+
+    first = service.parse_fetch(fetch.id)
+    second = service.parse_fetch(fetch.id)
+
+    assert first.record.status == "failed"
+    assert second.record.id != first.record.id
+    assert second.reused is False
+    with pytest.raises(InputValidationError):
+        service.parse_fetch(fetch.id, adapter_id="unknown-adapter")
+
+
+def test_failed_fetch_cannot_be_parsed_as_a_successful_empty_page(tmp_path: Path) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "解析失敗")
+    fetch = workspace.record_fetch(
+        source_kind="http",
+        requested_url=_URL,
+        final_url=None,
+        import_name=None,
+        started_at="2026-12-02T00:00:00+00:00",
+        finished_at="2026-12-02T00:00:01+00:00",
+        status="failed",
+        error_kind="http_error",
+    )
+
+    with pytest.raises(WorkspaceError):
+        ParseService(workspace).parse_fetch(fetch.id)
+
+
+def test_repository_returns_typed_page_and_allows_body_opt_in(tmp_path: Path) -> None:
+    workspace, fetch = _workspace_with_fetch(tmp_path)
+    service = ParseService(workspace)
+    result = service.parse_fetch(fetch.id)
+    repository = ParseRepository(workspace)
+
+    summary = repository.get_parse(result.record.id)
+    bodyless = repository.get_page(result.record.id)
+    full = repository.get_page(result.record.id, include_body=True)
+
+    assert isinstance(summary, ParseRecord)
+    assert summary == result.record
+    assert bodyless is not None and bodyless.index_entries[0].title == "EC 01"
+    assert full is not None and full.page_kind == "aggregator_index"

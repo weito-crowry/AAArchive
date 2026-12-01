@@ -13,7 +13,7 @@ from aaarchive.workspace import Workspace
 
 
 @pytest.mark.integration
-def test_workspace_initialization_is_repeatable_and_uses_schema_v1(tmp_path: Path) -> None:
+def test_workspace_initialization_is_repeatable_and_uses_schema_v2(tmp_path: Path) -> None:
     root = tmp_path / "作品 α"
 
     workspace = Workspace.init(root, "テスト作品")
@@ -24,7 +24,7 @@ def test_workspace_initialization_is_repeatable_and_uses_schema_v1(tmp_path: Pat
     assert all((root / name).is_dir() for name in ("raw", "exports", "reports"))
     assert workspace.status().project.name == "テスト作品"
     with connect_database(workspace.db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     root.rename(tmp_path / "移動後 α")
     assert Workspace.open(tmp_path / "移動後 α").project == workspace.project
