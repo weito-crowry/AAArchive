@@ -3,7 +3,7 @@
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup, Tag
-from bs4.element import NavigableString, PageElement
+from bs4.element import Comment, NavigableString, PageElement
 
 from aaarchive.errors import InputValidationError
 from aaarchive.urls import normalize_http_url
@@ -18,6 +18,8 @@ def text_content(node: PageElement) -> str:
     parts: list[str] = []
 
     def append(current: PageElement) -> None:
+        if isinstance(current, Comment):
+            return
         if isinstance(current, NavigableString):
             parts.append(str(current))
         elif isinstance(current, Tag):

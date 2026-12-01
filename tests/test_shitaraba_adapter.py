@@ -1,6 +1,14 @@
+from bs4 import Tag
+
 from aaarchive.links import decode_html_detailed
-from aaarchive.parsing.adapters.shitaraba import ShitarabaAdapter, thread_identity_from_url
+from aaarchive.parsing.adapters.shitaraba import (
+    ShitarabaAdapter,
+    board_identity_from_url,
+    thread_identity_from_url,
+)
+from aaarchive.parsing.html import parse_document, text_content
 from aaarchive.parsing.models import AdapterContext
+from aaarchive.parsing.post import is_deleted
 
 _THREAD_URL = "https://jbbs.shitaraba.net/bbs/read_archive.cgi/otaku/12368/1405436444/"
 
@@ -107,3 +115,61 @@ def test_shitaraba_url_variants_share_identity_but_keep_canonical_thread_url() -
     assert archive.canonical_url == (
         "https://jbbs.shitaraba.net/bbs/read_archive.cgi/otaku/12368/1405436444/"
     )
+
+
+def test_post_references_do_not_treat_bare_thread_key_as_reply_number() -> None:
+    html = "".join(
+        (
+            "<html><title>Thread</title><dl>",
+            "<dt>1 名前：Alice</dt><dd>",
+            '<a href="/bbs/read.cgi/otaku/12368/1405436444/">thread</a> ',
+            '<a href="/bbs/read.cgi/otaku/12368/1405436444/27-31">replies</a> ',
+            '<a href="https://example.test/docs/404">guide</a> &gt;&gt;8',
+            "</dd></dl></html>",
+        )
+    )
+
+    page = ShitarabaAdapter().parse(_context(_THREAD_URL, html), "thread")
+
+    references = {reference.text: reference for reference in page.posts[0].references}
+    assert references["thread"].kind == "link"
+    assert references["thread"].target_number is None
+    assert references["replies"].kind == "quote"
+    assert references["replies"].target_number == 27
+    assert references["guide"].kind == "link"
+    assert references["guide"].target_number is None
+    assert references[">>8"].kind == "quote"
+    assert references[">>8"].target_number == 8
+
+
+def test_text_content_ignores_comments_and_preserves_visible_whitespace() -> None:
+    node = parse_document("<dd>  AA<!--not visible-->  <br>\tpost</dd>").dd
+
+    assert isinstance(node, Tag)
+    assert text_content(node) == "  AA \n\tpost"
+
+
+def test_unconfirmed_deletion_words_in_dialogue_are_not_classified_as_deleted() -> None:
+    assert is_deleted('The character said "deleted" during the dialogue.') is False
+    assert is_deleted("『削除されたレス』という言葉が出てくる。") is False
+
+
+def test_storage_cgi_board_identity_accepts_query_variants() -> None:
+    storage_url = "https://jbbs.shitaraba.net/bbs/storage.cgi/otaku/12368/"
+    query_url = f"{storage_url}?page=2&view=all"
+    adapter = ShitarabaAdapter()
+
+    assert board_identity_from_url(storage_url) == ("shitaraba", "otaku/12368")
+    assert board_identity_from_url(query_url) == ("shitaraba", "otaku/12368")
+    assert adapter.recognizes(query_url)
+    assert adapter.page_kind_for_url(query_url) == "board_index"
+    page = adapter.parse(
+        _context(
+            query_url,
+            '<table><tr><td><a href="/bbs/read.cgi/otaku/12368/1405436444/">1</a>'
+            '<a href="#1">Thread title</a></td></tr></table>',
+        ),
+        "board_index",
+    )
+    assert page.status == "succeeded"
+    assert page.board_entries[0].thread_identity.thread_key == "1405436444"

@@ -59,14 +59,14 @@ def test_same_input_reuses_parse_and_refresh_keeps_a_new_revision(tmp_path: Path
 
     first = service.parse_fetch(fetch.id)
     reused = service.parse_fetch(fetch.id)
-    adapter.revision = "3"
+    adapter.revision = "4"
     revised = service.parse_fetch(fetch.id)
     refreshed = service.parse_fetch(fetch.id, refresh=True)
 
     assert first.record.id == reused.record.id
     assert reused.reused is True
     assert revised.record.id != first.record.id
-    assert revised.record.adapter_revision == "3"
+    assert revised.record.adapter_revision == "4"
     assert refreshed.record.id != revised.record.id
     assert refreshed.record.input_fingerprint == revised.record.input_fingerprint
     with connect_database(workspace.db_path) as connection:

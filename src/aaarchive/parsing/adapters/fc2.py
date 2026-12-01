@@ -30,7 +30,7 @@ _PUBLISHED = re.compile(r"\[?(\d{4}/\d{1,2}/\d{1,2}(?:\s+\d{1,2}:\d{2})?)\]?")
 
 class FC2ArticleAdapter:
     adapter_id = "fc2_yarucha"
-    revision = "1"
+    revision = "2"
     page_kinds: tuple[PageKind, ...] = ("aggregator_article",)
 
     def recognizes(self, url: str) -> bool:

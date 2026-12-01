@@ -18,7 +18,7 @@ _DATETIME = re.compile(
 _TRIP = re.compile(r"[◆◇][A-Za-z0-9_+./-]+")
 _EMAIL = re.compile(r"<([^<>]+)>")
 _QUOTE = re.compile(r">>\s*(\d+)")
-_URL_NUMBER = re.compile(r"/(\d+)(?:-(\d+))?/?$")
+_URL_NUMBER = re.compile(r"^(\d{1,9})(?:-(\d{1,9}))?$")
 IdentityResolver = Callable[[str], ThreadIdentity | None]
 
 
@@ -83,8 +83,8 @@ def post_locator(header: Tag, ordinal: int) -> str:
 
 
 def is_deleted(body: str) -> bool:
-    lowered = body.lower()
-    return "削除されたレス" in body or "deleted" in lowered
+    """本文だけでは削除表示を推定しない。確認済みの表記形式はまだない。"""
+    return False
 
 
 def post_references(
@@ -106,7 +106,7 @@ def post_references(
                 continue
             text = text_content(anchor)
             target_identity = None if identity_resolver is None else identity_resolver(url)
-            number = _reference_number(text, url)
+            number = _reference_number(text, url, target_identity)
             is_quote = bool(_QUOTE.search(text)) or (
                 target_identity is not None and number is not None
             )
@@ -129,13 +129,30 @@ def post_references(
     return tuple(references)
 
 
-def _reference_number(text: str, url: str) -> int | None:
+def _reference_number(text: str, url: str, thread_identity: ThreadIdentity | None) -> int | None:
     match = _QUOTE.search(text)
     if match is not None:
         return int(match.group(1))
+    if thread_identity is None or thread_identity.provider != "shitaraba":
+        return None
     try:
-        path = urlsplit(url).path
+        path_segments = [segment for segment in urlsplit(url).path.split("/") if segment]
     except ValueError:
         return None
-    match = _URL_NUMBER.search(path)
+    route = path_segments[:2]
+    if route not in (["bbs", "read.cgi"], ["bbs", "read_archive.cgi"]):
+        return None
+    board_segments = thread_identity.board_key.split("/")
+    identity_end = 2 + len(board_segments)
+    if path_segments[2:identity_end] != board_segments:
+        return None
+    if (
+        len(path_segments) <= identity_end
+        or path_segments[identity_end] != thread_identity.thread_key
+    ):
+        return None
+    response_segments = path_segments[identity_end + 1 :]
+    if not response_segments:
+        return None
+    match = _URL_NUMBER.fullmatch(response_segments[0])
     return None if match is None else int(match.group(1))

@@ -20,7 +20,7 @@ _EPISODE = re.compile(r"\bEC\s*\d+\b|第\s*\d+\s*(?:話|回)|その\s*\d+", re.I
 
 class R401IndexAdapter:
     adapter_id = "r401"
-    revision = "2"
+    revision = "3"
     page_kinds: tuple[PageKind, ...] = ("aggregator_index",)
 
     def recognizes(self, url: str) -> bool:

@@ -31,6 +31,7 @@ _THREAD_PATH = re.compile(
     r"(?P<thread>\d+)(?:/.*)?$"
 )
 _BOARD_PATH = re.compile(r"^/(?P<board>[A-Za-z0-9_-]+/\d+)/?$")
+_STORAGE_PATH = re.compile(r"^/bbs/storage\.cgi/(?P<board>[A-Za-z0-9_-]+/\d+)/?$")
 
 
 def thread_identity_from_url(url: str) -> ThreadIdentity | None:
@@ -57,7 +58,7 @@ def board_identity_from_url(url: str) -> tuple[str, str] | None:
         return None
     if parts.hostname is None or parts.hostname.lower() not in _HOSTS:
         return None
-    match = _BOARD_PATH.fullmatch(parts.path)
+    match = _BOARD_PATH.fullmatch(parts.path) or _STORAGE_PATH.fullmatch(parts.path)
     if match is None:
         return None
     return "shitaraba", match.group("board")
@@ -65,7 +66,7 @@ def board_identity_from_url(url: str) -> tuple[str, str] | None:
 
 class ShitarabaAdapter:
     adapter_id = "shitaraba"
-    revision = "1"
+    revision = "2"
     page_kinds: tuple[PageKind, ...] = ("board_index", "thread")
 
     def recognizes(self, url: str) -> bool:
