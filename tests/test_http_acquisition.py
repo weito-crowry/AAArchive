@@ -82,6 +82,9 @@ def test_http_import_saves_decompressed_body_and_reuses_valid_cache(tmp_path: Pa
     assert first.final_url == "https://example.test/page"
     assert first.sha256 is not None
     assert first.size_bytes == len(body)
+    assert first.http_status == reused.http_status == 200
+    assert first.content_type == reused.content_type == "text/html; charset=utf-8"
+    assert first.charset_hint == reused.charset_hint == "utf-8"
     assert reused.fetch_id == first.fetch_id
     assert reused.reused is True
     assert calls == ["https://example.test/page"]

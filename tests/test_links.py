@@ -74,6 +74,32 @@ def test_invalid_charset_hint_is_reported_before_utf8_fallback() -> None:
 
 
 @pytest.mark.unit
+def test_non_text_codec_falls_back_to_valid_japanese_meta_charset() -> None:
+    html = '<meta charset="shift_jis"><a href="/story">作品リンク</a>'.encode("shift_jis")
+
+    result = parse_html_links(
+        html,
+        charset_hint="base64_codec",
+        base_url="https://example.test/index",
+    )
+
+    assert result.encoding == "shift_jis"
+    assert result.links[0].text == "作品リンク"
+    assert "http_charset_decode_failed" in result.warnings
+
+
+@pytest.mark.unit
+def test_invalid_meta_charset_falls_back_to_utf8() -> None:
+    html = '<meta charset="not-a-real-charset"><a href="/story">日本語</a>'.encode("utf-8")
+
+    result = parse_html_links(html, base_url="https://example.test/index")
+
+    assert result.encoding == "utf-8"
+    assert result.links[0].text == "日本語"
+    assert "invalid_meta_charset" in result.warnings
+
+
+@pytest.mark.unit
 def test_filters_deduplicate_for_acquisition_and_apply_limit_after_deduplication() -> None:
     html = b"""<a href="/article/1">first</a>
     <a href="/article/1#section">duplicate</a>

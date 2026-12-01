@@ -44,7 +44,7 @@ uv run aaarchive acquire --workspace .\workspace --links-from 1 --include-url "/
 
 ローカル取込は`--source-url`指定時に限り、そのURLの最後の成功と同一バイト列なら前のfetch結果を再利用する。URLを指定しない取込は毎回の観測をfetch recordに残し、原本ファイル自体は同じSHA-256で共有する。`--refresh`はローカル取込のcache再利用も無効にする。
 
-`links`はアンカーの出現順、表示文字列、解決URL、未解決理由を返す。HTMLのHTTP charset、BOM、meta charset、UTF-8、検出charsetの順に損失のない復号を試し、`<base href>`と取得最終URLを使って相対リンクを解決する。解決できない相対リンクやHTTP(S)以外のリンクは候補として返すが取得しない。include条件は同じ種別内ではOR、URL条件とtext条件の間はANDで評価し、excludeは該当候補を除外する。Python正規表現は大文字小文字を区別する。取得候補はfragment除去後のURLで重複排除し、表示用`links`は重複出現を保持する。`--same-host`は元ページのhostnameとの一致を条件とする。
+`links`はアンカーの出現順、表示文字列、解決URL、未解決理由を返す。HTMLのBOM、HTTP charset、meta charset、UTF-8、検出charsetの順に損失のない復号を試し、`<base href>`と取得最終URLを使って相対リンクを解決する。解決できない相対リンクやHTTP(S)以外のリンクは候補として返すが取得しない。include条件は同じ種別内ではOR、URL条件とtext条件の間はANDで評価し、excludeは該当候補を除外する。Python正規表現は大文字小文字を区別する。取得候補はfragment除去後のURLで重複排除し、表示用`links`は重複出現を保持する。`--same-host`は元ページのhostnameとの一致を条件とする。
 
 一括取得は候補を順番に処理し、失敗後も続ける。成功/再利用/失敗件数をJSONに含め、部分失敗は終了コード1となる。フィルタ後に対象がない場合も`no_targets`として終了コード1を返す。HTTP取得はtimeout 20秒、最大3回、同一host+portへ1秒間隔、展開後本文32 MiB、redirect 10回を初期値とする。Retry-Afterは最大30秒まで尊重し、それを超える値は待機せず失敗記録を返す。206は部分原本として拒否する。HTTP応答ヘッダー全体・Cookieは保存せず、必要なContent-Typeとcharsetのみ取得記録に残す。
 

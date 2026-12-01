@@ -199,14 +199,7 @@ class AcquisitionService:
                     except ArtifactIntegrityError:
                         pass
                     else:
-                        return _result_from_artifact(
-                            previous.id,
-                            "http",
-                            requested_url,
-                            previous.final_url,
-                            artifact,
-                            True,
-                        )
+                        return _result_from_record(previous, True)
         try:
             with self._client_scope() as client:
                 response = self.http_fetcher.fetch(client, requested_url)

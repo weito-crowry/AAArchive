@@ -145,7 +145,7 @@ def decode_html(content: bytes, *, charset_hint: str | None = None) -> tuple[str
         seen.add(canonical)
         try:
             return content.decode(canonical, errors="strict"), canonical, warnings
-        except UnicodeDecodeError:
+        except LookupError, UnicodeDecodeError:
             warnings.append(f"{source}_charset_decode_failed")
 
     try:
