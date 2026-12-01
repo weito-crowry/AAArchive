@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling>=1.28"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aaarchive"
+version = "0.1.0"
+description = "AA作品の原作探索・収集・整理基盤"
+requires-python = ">=3.14"
+dependencies = []
+
+[project.scripts]
+aaarchive = "aaarchive.cli:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.18",
+    "pytest>=8.4",
+    "pytest-xdist>=3.8",
+    "ruff>=0.14",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aaarchive"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+files = ["src", "scripts", "tests"]
+mypy_path = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -m 'not slow and not e2e and not serial'"
+markers = [
+    "unit: isolated logic test with no external services",
+    "integration: local component-boundary test using temporary resources",
+    "e2e: explicit end-to-end test requiring its documented environment",
+    "slow: test intentionally excluded from the normal regression run",
+    "serial: test that must run with pytest-xdist disabled via -n 0",
+]
