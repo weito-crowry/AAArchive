@@ -7,7 +7,11 @@ name = "aaarchive"
 version = "0.1.0"
 description = "AA作品の原作探索・収集・整理基盤"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "beautifulsoup4>=4.14.3,<5",
+    "charset-normalizer>=3.5,<4",
+    "httpx>=0.29,<1",
+]
 
 [project.scripts]
 aaarchive = "aaarchive.cli:main"

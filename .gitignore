@@ -32,8 +32,11 @@ htmlcov/
 *.sqlite3
 *.db-shm
 *.db-wal
+*.db-journal
 *.sqlite-shm
 *.sqlite-wal
+*.sqlite-journal
+*.sqlite3-journal
 !tests/fixtures/**/*.db
 !tests/fixtures/**/*.sqlite
 !tests/fixtures/**/*.sqlite3
