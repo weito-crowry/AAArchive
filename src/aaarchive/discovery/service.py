@@ -4,6 +4,7 @@ import hashlib
 import json
 from typing import Literal
 
+from aaarchive.discovery.identity import normalize_candidate_url
 from aaarchive.discovery.matching import MATCH_RULES_REVISION, match_posts
 from aaarchive.discovery.models import (
     DiscoveryCandidate,
@@ -17,7 +18,6 @@ from aaarchive.discovery.models import (
 )
 from aaarchive.discovery.repository import DiscoveryRepository
 from aaarchive.errors import InputValidationError
-from aaarchive.parsing.adapters.shitaraba import thread_identity_from_url
 from aaarchive.urls import normalize_http_url
 from aaarchive.workspace import Workspace
 
@@ -28,6 +28,7 @@ CandidateActor = Literal["agent", "human", "system"]
 Decision = Literal["adopt", "reject", "hold"]
 DecisionActor = Literal["agent", "human"]
 PostScope = Literal["all", "original", "listed"]
+MechanicalStatus = Literal["matched", "ambiguous", "conflict", "unmatched"]
 
 
 class DiscoveryService:
@@ -59,6 +60,7 @@ class DiscoveryService:
         self,
         *,
         scope: PostScope = "all",
+        parse_id: int | None = None,
         number: int | None = None,
         trip_contains: str | None = None,
         uid_contains: str | None = None,
@@ -76,8 +78,11 @@ class DiscoveryService:
             raise InputValidationError("sample_chars must be between 0 and 512")
         if number is not None and number < 0:
             raise InputValidationError("post number must not be negative")
+        if parse_id is not None and parse_id < 1:
+            raise InputValidationError("parse_id must be positive")
         return self.repository.search_posts(
             scope=scope,
+            parse_id=parse_id,
             number=number,
             trip_contains=_optional_filter(trip_contains),
             uid_contains=_optional_filter(uid_contains),
@@ -109,10 +114,7 @@ class DiscoveryService:
             raise InputValidationError("candidate reason must not exceed 2000 characters")
         if created_by not in {"agent", "human", "system"}:
             raise InputValidationError(f"unsupported candidate evidence actor: {created_by}")
-        normalized_url = normalize_http_url(url)
-        identity = thread_identity_from_url(normalized_url)
-        if identity is not None:
-            normalized_url = identity.canonical_url
+        normalized_url, identity = normalize_candidate_url(url)
         normalized_reference = None if reference_url is None else normalize_http_url(reference_url)
         if (
             source_parse_id is None
@@ -195,12 +197,35 @@ class DiscoveryService:
         )
         return run
 
-    def get_match(self, match_run_id: int, *, limit: int = 50, offset: int = 0) -> MatchResult:
+    def get_match(
+        self,
+        match_run_id: int,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        listed_post_id: int | None = None,
+        mechanical_status: MechanicalStatus | None = None,
+    ) -> MatchResult:
         self._validate_page(limit, offset)
+        if listed_post_id is not None and listed_post_id < 1:
+            raise InputValidationError("listed_post_id must be positive")
+        if mechanical_status is not None and mechanical_status not in {
+            "matched",
+            "ambiguous",
+            "conflict",
+            "unmatched",
+        }:
+            raise InputValidationError(f"unsupported mechanical status: {mechanical_status}")
         run = self.repository.get_match(match_run_id)
         if run is None:
             raise InputValidationError(f"match run {match_run_id} was not found")
-        candidates = self.repository.list_match_candidates(match_run_id, limit=limit, offset=offset)
+        candidates = self.repository.list_match_candidates(
+            match_run_id,
+            limit=limit,
+            offset=offset,
+            listed_post_id=listed_post_id,
+            mechanical_status=mechanical_status,
+        )
         return MatchResult(run, candidates)
 
     def decide_match(

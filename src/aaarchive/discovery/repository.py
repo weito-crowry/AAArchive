@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import cast
 
 from aaarchive.database import connect_database, ensure_supported_schema
+from aaarchive.discovery.identity import normalize_candidate_url
 from aaarchive.discovery.models import (
     CandidateEvidenceRecord,
     DiscoveryCandidate,
@@ -93,6 +94,7 @@ class DiscoveryRepository:
         self,
         *,
         scope: str,
+        parse_id: int | None,
         number: int | None,
         trip_contains: str | None,
         uid_contains: str | None,
@@ -110,6 +112,9 @@ class DiscoveryRepository:
         if scope != "all":
             where.append("scope = ?")
             params.append(scope)
+        if parse_id is not None:
+            where.append("parse_id = ?")
+            params.append(parse_id)
         if number is not None:
             where.append("original_number = ?")
             params.append(number)
@@ -268,13 +273,15 @@ class DiscoveryRepository:
             return None if row is None else self._candidate_from_row(connection, row)
 
     def update_candidate_status(self, url: str, status: str) -> None:
+        canonical_url, _ = normalize_candidate_url(url)
         with connect_database(self.workspace.db_path) as connection:
             ensure_supported_schema(connection)
             with connection:
                 connection.execute(
                     "UPDATE discovery_candidates SET status = ?, updated_at = ? "
-                    "WHERE project_id = ? AND url = ?",
-                    (status, timestamp(), self.workspace.project.id, url),
+                    "WHERE project_id = ? AND url = ? "
+                    "AND status NOT IN ('adopted', 'rejected', 'hold')",
+                    (status, timestamp(), self.workspace.project.id, canonical_url),
                 )
 
     def match_context(
@@ -400,23 +407,37 @@ class DiscoveryRepository:
         return None if row is None else _match_run_from_row(row)
 
     def list_match_candidates(
-        self, match_run_id: int, *, limit: int, offset: int
+        self,
+        match_run_id: int,
+        *,
+        limit: int,
+        offset: int,
+        listed_post_id: int | None,
+        mechanical_status: str | None,
     ) -> SearchPage[MatchCandidate]:
+        where = ["r.project_id = ?", "r.id = ?"]
+        params: list[object] = [self.workspace.project.id, match_run_id]
+        if listed_post_id is not None:
+            where.append("c.listed_post_id = ?")
+            params.append(listed_post_id)
+        if mechanical_status is not None:
+            where.append("c.mechanical_status = ?")
+            params.append(mechanical_status)
+        predicate = " AND ".join(where)
         with connect_database(self.workspace.db_path) as connection:
             ensure_supported_schema(connection)
             total = int(
                 connection.execute(
                     "SELECT COUNT(*) FROM match_candidates AS c JOIN match_runs AS r "
-                    "ON r.id = c.match_run_id WHERE r.project_id = ? AND r.id = ?",
-                    (self.workspace.project.id, match_run_id),
+                    f"ON r.id = c.match_run_id WHERE {predicate}",
+                    params,
                 ).fetchone()[0]
             )
             rows = connection.execute(
-                """SELECT c.* FROM match_candidates AS c JOIN match_runs AS r
-                   ON r.id = c.match_run_id
-                   WHERE r.project_id = ? AND r.id = ?
+                f"""SELECT c.* FROM match_candidates AS c JOIN match_runs AS r
+                   ON r.id = c.match_run_id WHERE {predicate}
                    ORDER BY c.listed_post_id, c.id LIMIT ? OFFSET ?""",
-                (self.workspace.project.id, match_run_id, limit, offset),
+                (*params, limit, offset),
             ).fetchall()
             candidates = tuple(self._match_candidate_from_row(connection, row) for row in rows)
         return SearchPage(total, limit, offset, candidates)

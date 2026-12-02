@@ -1,6 +1,8 @@
 from pathlib import Path
 from typing import cast
 
+from aaarchive.discovery.matching import match_posts
+from aaarchive.discovery.models import ListedPostInput, OriginalPostInput
 from aaarchive.discovery.service import DiscoveryService
 from aaarchive.parsing.service import ParseService
 from aaarchive.raw_store import RawStore
@@ -273,3 +275,108 @@ def test_partial_article_and_thread_parses_are_used_and_fingerprinted(tmp_path: 
     assert run.status == "partial"
     assert run.summary["matched"] == 1
     assert run.input_fingerprint
+
+
+def test_common_trip_does_not_expand_eighty_nine_posts_to_thousand_candidates(
+    tmp_path: Path,
+) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "同一trip大量投稿fixture")
+    trip = "SharedAuthorTrip"
+    article_posts: list[str] = []
+    original_posts: list[str] = []
+    for number in range(1, 1001):
+        hour, minute = divmod(number - 1, 60)
+        datetime_raw = f"2024/01/01(月) {hour:02d}:{minute:02d}:00"
+        body = (
+            f"Distinctive fictional post number {number} carries enough unique text "
+            "to identify this precise original observation."
+        )
+        markup = (
+            f"<dt>{number} 名前: Writer ◆{trip} {datetime_raw} ID:UID{number:04d}</dt>"
+            f"<dd>{body}</dd>"
+        )
+        original_posts.append(markup)
+        if number <= 89:
+            article_posts.append(markup)
+
+    article_id = _parse(workspace, _ARTICLE_URL, _article("".join(article_posts)))
+    thread_id = _parse(workspace, _THREAD_URL, _thread("".join(original_posts)))
+
+    service = DiscoveryService(workspace)
+    run = service.match_article(article_id, [thread_id])
+    result = service.get_match(run.id, limit=100)
+
+    assert run.rules_revision == "i3-match-2"
+    assert run.summary["matched"] == 89
+    assert run.summary["candidate_group_count"] == 89
+    assert result.candidates.total == 89
+    assert all(item.mechanical_status == "matched" for item in result.candidates.items)
+
+
+def test_single_trip_uid_or_datetime_match_is_only_a_search_hint() -> None:
+    listed = ListedPostInput(
+        1,
+        1,
+        10,
+        "SharedTrip",
+        "UID10",
+        "2024/01/01 10:00:00",
+        "listed body is deliberately different from every original post",
+        "present",
+    )
+    originals = (
+        OriginalPostInput(
+            11,
+            1,
+            None,
+            1,
+            "shitaraba",
+            "board",
+            "thread",
+            11,
+            11,
+            "SharedTrip",
+            "OTHER11",
+            "2024/01/01 11:00:00",
+            "different body eleven",
+            "present",
+        ),
+        OriginalPostInput(
+            12,
+            1,
+            None,
+            1,
+            "shitaraba",
+            "board",
+            "thread",
+            12,
+            12,
+            "OtherTrip",
+            "UID10",
+            "2024/01/01 12:00:00",
+            "different body twelve",
+            "present",
+        ),
+        OriginalPostInput(
+            13,
+            1,
+            None,
+            1,
+            "shitaraba",
+            "board",
+            "thread",
+            13,
+            13,
+            "OtherTrip",
+            "OTHER13",
+            "2024/01/01 10:00:00",
+            "different body thirteen",
+            "present",
+        ),
+    )
+
+    candidates, summary = match_posts((listed,), originals)
+
+    assert summary["candidate_group_count"] == 0
+    assert candidates[0].mechanical_status == "unmatched"
+    assert candidates[0].evidence["candidate_count"] == 0

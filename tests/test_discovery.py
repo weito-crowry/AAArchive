@@ -133,3 +133,30 @@ def test_candidate_add_appends_evidence_and_deduplicates_thread_url(tmp_path: Pa
         "Confirmed candidate title",
     ]
     assert status.candidate_count == 1
+
+
+def test_thread_url_variant_updates_candidate_without_overwriting_decisions(
+    tmp_path: Path,
+) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "候補URL identity fixture")
+    service = DiscoveryService(workspace)
+    candidate = service.add_candidate(_ORIGINAL_URL, "Located from a fictional search result")
+
+    assert candidate.url == (
+        "https://jbbs.shitaraba.net/bbs/read_archive.cgi/otaku/12368/1700000001/"
+    )
+
+    service.repository.update_candidate_status(_ORIGINAL_URL, "acquired")
+    acquired = service.list_candidates().items[0]
+    assert acquired.status == "acquired"
+
+    for decision_status in ("adopted", "rejected", "hold"):
+        with connect_database(workspace.db_path) as connection:
+            with connection:
+                connection.execute(
+                    "UPDATE discovery_candidates SET status = ? WHERE id = ?",
+                    (decision_status, candidate.id),
+                )
+        service.repository.update_candidate_status(_ORIGINAL_URL, "parsed")
+        current = service.list_candidates().items[0]
+        assert current.status == decision_status

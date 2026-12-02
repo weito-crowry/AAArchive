@@ -21,6 +21,7 @@ from aaarchive.workspace import Workspace
 
 _ARTICLE_URL = "https://yarucha.blog.fc2.com/blog-entry-456.html"
 _THREAD_URL = "https://jbbs.shitaraba.net/bbs/read.cgi/otaku/12368/1700000001/"
+_THREAD_CANONICAL_URL = "https://jbbs.shitaraba.net/bbs/read_archive.cgi/otaku/12368/1700000001/"
 _PARTIAL_THREAD_URL = "https://jbbs.shitaraba.net/bbs/read.cgi/otaku/12368/1700000002/"
 _UNKNOWN_URL = "https://example.com/unknown"
 _FAILED_URL = "https://example.com/not-found"
@@ -43,7 +44,9 @@ async def _exercise_mcp(tmp_path: Path) -> None:
     article_html = (
         '<html><title>Fixture</title><div class="aa">'
         "<dt>7 名前: Writer ◆TripA 2024/01/02(火) 12:00:00 ID:UID7</dt>"
-        f"<dd>{_BODY}</dd></div></html>"
+        f"<dd>{_BODY}</dd>"
+        "<dt>8 名前: OtherWriter ◆TripB 2024/01/03(水) 13:00:00 ID:UID8</dt>"
+        "<dd>This listed post has no matching original thread observation.</dd></div></html>"
     )
     thread_html = (
         "<html><title>Fixture thread</title>"
@@ -182,6 +185,16 @@ async def _exercise_mcp(tmp_path: Path) -> None:
             assert source["url"] == _ARTICLE_URL
             sources = _decode(await client.call_tool("source_list", {"project_id": project_id}))
             assert sources["total"] == 1
+            initial_candidate = _decode(
+                await client.call_tool(
+                    "candidate_add",
+                    {
+                        "project_id": project_id,
+                        "url": _THREAD_CANONICAL_URL,
+                        "reason": "Canonical URL identity regression fixture",
+                    },
+                )
+            )
 
             acquisition = _decode(
                 await client.call_tool(
@@ -190,6 +203,11 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 )
             )
             assert acquisition["status"] == "succeeded"
+            acquired_candidate = _decode(
+                await client.call_tool("candidate_list", {"project_id": project_id})
+            )
+            assert acquired_candidate["items"][0]["id"] == initial_candidate["id"]
+            assert acquired_candidate["items"][0]["status"] == "parsed"
             article_parse_id = acquisition["results"][0]["parse"]["id"]
             thread_parse_id = acquisition["results"][1]["parse"]["id"]
             fetch_ids = [item["acquisition"]["fetch_id"] for item in acquisition["results"]]
@@ -215,6 +233,7 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                     {
                         "project_id": project_id,
                         "scope": "original",
+                        "parse_id": thread_parse_id,
                         "number": 7,
                         "trip_contains": "TripA",
                         "uid_contains": "UID7",
@@ -223,7 +242,18 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 )
             )
             assert search["total"] == 1
+            assert search["items"][0]["parse_id"] == thread_parse_id
             assert search["items"][0]["body_sample"].startswith("A")
+            listed_parse_search = _decode(
+                await client.call_tool(
+                    "search_posts",
+                    {"project_id": project_id, "scope": "all", "parse_id": article_parse_id},
+                )
+            )
+            assert listed_parse_search["total"] == 2
+            assert all(
+                item["parse_id"] == article_parse_id for item in listed_parse_search["items"]
+            )
 
             candidate = _decode(
                 await client.call_tool(
@@ -240,7 +270,7 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 await client.call_tool("candidate_list", {"project_id": project_id})
             )
             assert candidates["total"] == 1
-            assert candidates["items"][0]["evidence_count"] == 1
+            assert candidates["items"][0]["evidence_count"] == 2
             assert candidate["id"] == candidates["items"][0]["id"]
 
             matched = _decode(
@@ -254,12 +284,19 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 )
             )
             assert matched["summary"]["matched"] == 1
+            assert matched["summary"]["unmatched"] == 1
             match_page = _decode(
                 await client.call_tool(
                     "match_get",
-                    {"project_id": project_id, "match_run_id": matched["id"]},
+                    {
+                        "project_id": project_id,
+                        "match_run_id": matched["id"],
+                        "limit": 1,
+                    },
                 )
             )
+            assert match_page["candidates"]["total"] == 2
+            assert match_page["candidates"]["next_offset"] == 1
             assert match_page["candidates"]["items"][0]["mechanical_status"] == "matched"
             assert match_page["candidates"]["items"][0]["evidence"]["listed_page_offset"] == 0
             assert (
@@ -269,6 +306,44 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 == 0
             )
             match_candidate_id = match_page["candidates"]["items"][0]["id"]
+            next_page = _decode(
+                await client.call_tool(
+                    "match_get",
+                    {
+                        "project_id": project_id,
+                        "match_run_id": matched["id"],
+                        "limit": 1,
+                        "offset": 1,
+                    },
+                )
+            )
+            assert next_page["candidates"]["total"] == 2
+            assert next_page["candidates"]["items"][0]["mechanical_status"] == "unmatched"
+            matched_page = _decode(
+                await client.call_tool(
+                    "match_get",
+                    {
+                        "project_id": project_id,
+                        "match_run_id": matched["id"],
+                        "mechanical_status": "matched",
+                    },
+                )
+            )
+            assert matched_page["candidates"]["total"] == 1
+            assert matched_page["candidates"]["items"][0]["id"] == match_candidate_id
+            unmatched_page = _decode(
+                await client.call_tool(
+                    "match_get",
+                    {
+                        "project_id": project_id,
+                        "match_run_id": matched["id"],
+                        "listed_post_id": next_page["candidates"]["items"][0]["listed_post_id"],
+                        "mechanical_status": "unmatched",
+                    },
+                )
+            )
+            assert unmatched_page["candidates"]["total"] == 1
+            assert unmatched_page["candidates"]["items"][0]["mechanical_status"] == "unmatched"
             decision = _decode(
                 await client.call_tool(
                     "match_decide",
@@ -331,6 +406,18 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 )
             )
             assert partial["results"][0]["status"] == "partial"
+            assert partial["status"] == "partial"
+            mixed = _decode(
+                await client.call_tool(
+                    "acquire_parse",
+                    {
+                        "project_id": project_id,
+                        "urls": [_ARTICLE_URL, _PARTIAL_THREAD_URL],
+                    },
+                )
+            )
+            assert [item["status"] for item in mixed["results"]] == ["succeeded", "partial"]
+            assert mixed["status"] == "partial"
 
             failed = _decode(
                 await client.call_tool(

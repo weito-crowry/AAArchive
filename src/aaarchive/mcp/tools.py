@@ -10,7 +10,7 @@ from mcp.server.mcpserver import MCPServer
 
 from aaarchive import __version__
 from aaarchive.acquisition import AcquisitionService
-from aaarchive.discovery.service import CandidateStatus, DiscoveryService
+from aaarchive.discovery.service import CandidateStatus, DiscoveryService, MechanicalStatus
 from aaarchive.errors import InputValidationError
 from aaarchive.http_acquisition import URLValidator
 from aaarchive.mcp.auth import JWTAccessTokenVerifier, OAuthJWTConfig
@@ -239,13 +239,16 @@ class MCPToolset:
                     )
                     acquisitions.append(result)
             statuses = [str(item["status"]) for item in acquisitions]
-            overall = (
-                "succeeded"
-                if all(status in {"succeeded", "partial", "acquired"} for status in statuses)
-                else "partial"
-                if any(status in {"succeeded", "partial", "acquired"} for status in statuses)
-                else "failed"
-            )
+            success_statuses = {"succeeded", "partial", "acquired"}
+            has_success = any(status in success_statuses for status in statuses)
+            if not has_success:
+                overall = "failed"
+            elif any(status == "partial" for status in statuses) or not all(
+                status in success_statuses for status in statuses
+            ):
+                overall = "partial"
+            else:
+                overall = "succeeded"
             return _render({"status": overall, "results": acquisitions})
 
         @register_tool("List parse records saved for a project or fetch.")
@@ -379,6 +382,7 @@ class MCPToolset:
         def search_posts(
             project_id: str,
             scope: Literal["all", "original", "listed"] = "all",
+            parse_id: int | None = None,
             number: int | None = None,
             trip_contains: str | None = None,
             uid_contains: str | None = None,
@@ -393,6 +397,7 @@ class MCPToolset:
             _validate_page(limit, offset, maximum=_MAX_TOOL_PAGE)
             page = DiscoveryService(self.registry.get(project_id).workspace).search_posts(
                 scope=scope,
+                parse_id=parse_id,
                 number=number,
                 trip_contains=trip_contains,
                 uid_contains=uid_contains,
@@ -473,10 +478,16 @@ class MCPToolset:
             match_run_id: int,
             limit: int = 20,
             offset: int = 0,
+            listed_post_id: int | None = None,
+            mechanical_status: MechanicalStatus | None = None,
         ) -> str:
             _validate_page(limit, offset, maximum=20)
             result = DiscoveryService(self.registry.get(project_id).workspace).get_match(
-                match_run_id, limit=limit, offset=offset
+                match_run_id,
+                limit=limit,
+                offset=offset,
+                listed_post_id=listed_post_id,
+                mechanical_status=mechanical_status,
             )
             return _render(
                 {
