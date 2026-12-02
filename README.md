@@ -4,7 +4,7 @@ AA作品の原作探索・収集・整理基盤。利用者は作品とまとめ
 
 ## 現在の状態
 
-設計文書はDRAFTのまま。I0/I1の品質基盤・原本取得に加え、I2-A/B/C/Dの共通解析モデル、SQLite v2、したらば/R401/FC2アダプター、解析CLIを実装した。I2の実サイト受入結果と未確認範囲は下記に記録する。初期実証対象は「文化汚染（サブカル）なのは」。対象原作スレッドの確定、全話収録範囲、作品整理は未実施。
+設計文書はDRAFTのまま。I0/I1の品質基盤・原本取得、I2-A/B/C/Dの共通解析モデル、I3-A/Bの探索・照合サービスとMCPを実装した。新規workspaceはschema v3を使い、I2の実サイト受入結果と未確認範囲は下記に記録する。初期実証対象は「文化汚染（サブカル）なのは」。対象原作スレッドの確定、全話収録範囲、作品整理、実ChatGPTからのMCP接続とI3-C実探索は未実施。
 
 ## 開発環境
 
@@ -39,7 +39,7 @@ uv run aaarchive acquire --workspace .\workspace --file .\saved-index.html --sou
 uv run aaarchive links --workspace .\workspace --fetch-id 1 --include-text "第[0-9]+話" --limit 50
 uv run aaarchive acquire --workspace .\workspace --links-from 1 --include-url "/story/" --same-host --limit 50
 
-# 既存workspaceを明示的にv2へ移行し、利用可能adapterを確認
+# 既存workspaceを明示的にschema v3へ移行し、利用可能adapterを確認
 uv run aaarchive project migrate --workspace .\workspace
 uv run aaarchive adapters list
 
@@ -53,7 +53,7 @@ uv run aaarchive parsed show --workspace .\workspace --parse-id 1 --limit 20 --o
 
 `project init`以外は既存workspaceを要求する。`source add`はHTTP(S) URLを登録するが、自動巡回や取得は行わない。URLはfragmentを正規化時に取り除きqueryを保持する。HTTP(S)以外、userinfo付き、authority内に空白があるURLは入力エラーとして扱う。HTTP cacheは同じ正規化URLの最後の成功を使い、`--refresh`はHTTP要求を再実行する。取得原本はContent-Encoding展開後の本文バイト列をSHA-256で識別し、`raw/<sha256>.bin`へ一度だけ書く。内容が変わった再取得も前の原本を保持する。
 
-I2で新規作成するworkspaceはSQLite v2。既存v1は`project migrate`で明示移行する。v2への移行は解析用テーブルを追加し、I1のfetch記録・raw artifactを保持する。v2に対する再実行は変更なし、未知versionは拒否する。既存データが重要な場合は、移行前にSQLiteのbackup APIでDBを別ファイルへ保存し、移行後に`project status`と必要なfetch/原本を確認する。サイト解析は保存済みfetchだけを読み、HTTP再取得は行わない。
+新規workspaceはSQLite schema v3。既存v1はv1→v2→v3、既存v2はv2→v3へ`project migrate`で明示移行する。移行ではI1のfetch/raw artifactとI2のparse/observationを保持し、原本を再取得しない。v3への再実行は変更なし、未知versionは拒否する。既存データが重要な場合は、移行前にSQLiteのbackup APIでDBを別ファイルへ保存し、移行後に`project status`と必要なfetch/原本を確認する。サイト解析は保存済みfetchだけを読み、HTTP再取得は行わない。2026-12-02のI2受入記録にあるschema v2はI2受入時点の履歴であり、現在の新規workspace契約はv3。
 
 `parse`はfetch URLに対応するadapterを選び、`--kind`/`--adapter`で明示指定できる。`--refresh`は原本を再取得せず新しいparse観測を作る。同条件の成功結果は再利用し、部分/失敗結果や異なるadapter revisionは別parseとして保持する。`parsed list`と`parsed show`は`--limit`/`--offset`でページングする。本文は既定で省略され、`parsed show --include-body`で要求したページ分だけ返す。parseのpartial/failed/unsupported、結果なしは終了コード1、入力不正は2。adapter一覧と成功/再利用済みparse、通常のread操作は0を返す。
 
@@ -90,6 +90,116 @@ I2で新規作成するworkspaceはSQLite v2。既存v1は`project migrate`で�
 - 旧aa-matome-toolsは読み取り専用で参照したが、確認できた保存HTMLはまとめ側であり、したらば原本HTMLはなかった。したらば解析は上記ライブ取得原本で確認した。実本文はこのREADME・fixture・公開Gitに含めない。
 
 この記録はI2の実装・観測範囲を表す。設計文書はDRAFTのままであり、したらばログと記事の作品・原作対応、全話範囲、原作スレッド確定はI2の受入結果に含めない。
+
+## I3-A/B 実装契約とMCP接続
+
+I3は[ChatGPT主導探索・照合設計（DRAFT）](docs/i3-agent-discovery-design.md)の方針を優先し、ChatGPTがWeb探索・取得対象選択・原作特定を主導する。AAArchiveは保存済み情報の検索、明示URLの取得・解析、決定的な投稿照合、候補と判断履歴の保存を行う。独自LLM呼出し、自律探索器、汎用Web検索API、Workflow、GUIは含めない。
+
+- schema v3は候補URL・根拠・調査状態、`MatchRun`、投稿ごとの`MatchCandidate`、revision付き`MatchDecision`を保存する。既存v1/v2からの移行は明示操作で行い、I1 fetch/raw artifactとI2 parse/observationを保持する。
+- `DiscoveryService`は保存済みboard/thread/post observationとlisted postを、件数・offset付きで検索する。title、board、thread key、レス番号、trip、uid、原作日時、本文文字列をフィルタに使い、検索結果はparse IDと永続観測IDの参照を返す。本文サンプルは短く、原文のAA空白は保持する。
+- `match_article`は1記事と複数thread parseを決定的に比較する。完全一致とNFC/改行のみの限定正規化を別証拠で記録し、空/欠落/削除、短文、メタ矛盾、曖昧・不一致を区別する。弱い証拠だけでは`matched`にしない。同じthread/postの再観測を別候補へ重複させず、partial parseも利用する。ChatGPT/人間の採用・棄却・保留は機械判定と分離して追記し、以前の判断を上書きしない。`match_get`は各根拠のparse IDとページoffsetを返すため、必要な原文は`parsed_get`で該当位置だけ取得できる。
+- MCPツールは`describe`、`project_list/create/status`、`source_add/list`、`acquire_parse`、`parsed_list/get`、`search_threads/posts`、`candidate_add/list`、`match_article/get/decide`、`discovery_status`。CLIの既存取得・解析操作と同じI1/I2サービスを使い、探索・照合処理は独立したDiscoveryServiceに置く。
+- MCPのworkspaceは`AAARCHIVE_WORKSPACE_ROOTS`で明示したroot本体と直下workspaceから登録する。rootを既存I2 workspace自身に指定する方法と、親rootにworkspaceを置く方法を使える。呼出側は返されたproject IDだけを渡し、任意path読取りやコマンド実行はできない。
+- `acquire_parse`は明示したHTTP(S) URLを順次最大2件取得し、I1のcache・retry・サイズ/redirect制限を使う。MCP経路ではloopback/private/link-local等の宛先とredirect先を拒否する。HTTP失敗、partial parse、unsupported parseを個別に返す。
+- 応答は60 KiB以下。検索ページは最大50件、候補一覧は最大10件、照合ページは最大20件。本文は既定で省略し、`parsed_get`で1投稿ずつ明示取得する。本文chunkは要求最大12,000文字（既定4,000文字）で、offset・次offset・全長・省略状態を返す。
+
+### ローカル起動とプロトコル確認
+
+Windows PowerShellで許可workspace rootとローカルBearer tokenを環境変数に設定し、loopbackサーバーを起動する。既定bindは`127.0.0.1`、既定portは`8765`。`--port`または`AAARCHIVE_MCP_PORT`で変更できる。host設定はloopbackに限定される。2026-12-02の確認時点では固定port候補`8766`（AAArchive）と`8791`（tunnel-client health）がloopbackでbind可能だった。
+
+このcheckoutのI2実証workspaceはGit管理外の`workspace/i2-site-smoke-mx51n02esnef1n`で、read-only確認したDBはschema v2。元データをそのまま使わず、サーバー停止中にcheckout内へコピーしてからv3へ移行する。
+
+```powershell
+$sourceWorkspace = (Resolve-Path -LiteralPath .\workspace\i2-site-smoke-mx51n02esnef1n).Path
+$copyWorkspace = Join-Path (Get-Location) 'workspace\i3-agent-discovery-v3'
+if (Test-Path -LiteralPath $copyWorkspace) { throw 'Choose a new copy workspace path; the existing path will not be overwritten.' }
+New-Item -ItemType Directory -Path $copyWorkspace | Out-Null
+Get-ChildItem -LiteralPath $sourceWorkspace -Force | Copy-Item -Destination $copyWorkspace -Recurse
+uv run aaarchive project migrate --workspace $copyWorkspace
+uv run aaarchive project status --workspace $copyWorkspace
+```
+
+このコピーを登録し、別のPowerShellでMCPを起動する。`AAARCHIVE_MCP_OAUTH_*`環境変数はBearer方式では設定しない。
+
+```powershell
+$env:AAARCHIVE_WORKSPACE_ROOTS = $copyWorkspace
+$env:AAARCHIVE_MCP_PORT = '8766'
+$env:AAARCHIVE_MCP_TOKEN = '<ローカルで管理するBearer token>'
+uv run aaarchive mcp serve --host 127.0.0.1 --port 8766
+```
+
+`AAARCHIVE_WORKSPACE_ROOTS`には複数rootを`;`区切りで指定できる。rootの直下に新規作品を作る場合は`project_list`で返る`root_id`を`project_create`へ渡す。
+
+別のPowerShellから同じloopback portとローカルBearer tokenを安全な環境変数源から設定してhealthとMCPプロトコルを確認する。smoke scriptは公式Python SDKのclientでinitialize、`tools/list`、`describe`の`tools/call`を行い、token自体は出力しない。
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8766/health
+$env:AAARCHIVE_MCP_PORT = '8766'
+uv run python scripts/mcp_smoke.py
+```
+
+### 既存Secure MCP Tunnel経由のChatGPT接続
+
+固定BearerはローカルSDK smokeに限らず、既存Secure MCP TunnelがMCP要求へAuthorization headerを注入する用途にも使える。読み取り専用で確認したTaskHubの実装は、tunnel-clientの`mcp.extra_headers`と起動probe用`mcp.discovery_extra_headers`の両方に`env:`参照を設定している。ChatGPT側の接続認証を「No authentication」にし、認証済みtunnel-clientがAAArchiveのローカルMCPへ`Authorization: Bearer ...`を付ける構成では独自OAuth発行元は不要。
+
+トンネルは既存のOpenAI `tunnel_id`と実行用API key（runtime key）を使う。Tunnel IDはChatGPT workspaceに関連付け済みで、runtime key principalにTunnels Read + Use権限が必要。トークンやキーはprofile YAML・argv・ログへ書かず、process環境の`env:`参照で渡す。以下は未使用profile名`aaarchive`でローカルprofileを作る例であり、`init`はprofileをローカルに保存するだけ。既存Tunnelの作成・変更は行わない。profile名が既に存在する場合は別名を選び、`--force`を付けない。
+
+```powershell
+$tunnelClient = (Get-Command tunnel-client.exe -ErrorAction Stop).Source
+$profileDirectory = Join-Path $env:APPDATA 'tunnel-client'
+& $tunnelClient init `
+  --sample sample_mcp_remote_no_auth `
+  --profile aaarchive `
+  --profile-dir $profileDirectory `
+  --tunnel-id '<既存の利用可能なTunnel ID>' `
+  --mcp-server-url 'http://127.0.0.1:8766/mcp' `
+  --health-listen-addr '127.0.0.1:8791' `
+  --control-plane-api-key-ref 'env:CONTROL_PLANE_API_KEY'
+```
+
+Tunnelの実行shellでは、サーバーprocessに設定したのと同じBearerを`AAARCHIVE_TUNNEL_AUTHORIZATION`へ安全なprocess環境経由で設定する。profileの`mcp`設定に次の環境変数参照を加えるか、下記のCLI flagsで渡す。OAuth discoveryを無効にしてもstartup initialize probeは行われるため、通常要求とprobeの両方にheaderを設定する。
+
+```yaml
+mcp:
+  oauth_discovery: disabled
+  extra_headers:
+    Authorization: "env:AAARCHIVE_TUNNEL_AUTHORIZATION"
+  discovery_extra_headers:
+    Authorization: "env:AAARCHIVE_TUNNEL_AUTHORIZATION"
+```
+
+```powershell
+$env:AAARCHIVE_TUNNEL_AUTHORIZATION = 'Bearer <AAARCHIVE_MCP_TOKENと同じ値>'
+$tunnelArguments = @(
+  '--profile', 'aaarchive',
+  '--profile-dir', $profileDirectory,
+  '--mcp.extra-headers', 'Authorization: env:AAARCHIVE_TUNNEL_AUTHORIZATION',
+  '--mcp.discovery-extra-headers', 'Authorization: env:AAARCHIVE_TUNNEL_AUTHORIZATION',
+  '--mcp.oauth-discovery=disabled'
+)
+& $tunnelClient doctor @tunnelArguments
+if ($LASTEXITCODE -ne 0) { throw 'tunnel-client doctor failed.' }
+& $tunnelClient run @tunnelArguments
+```
+
+TunnelがreadyになったらChatGPT webのPluginsから「Add custom MCP server」を選び、ConnectionでTunnelを選択して同じ既存Tunnelを指定する。Authenticationは「No authentication」、risk warningを確認して作成し、tool一覧と`describe`または`project_list`を確認する。接続を作成できるプランとworkspace権限が必要で、画面にPluginsがない場合はworkspace管理者へ`Create plugins with MCPs`権限を確認する。既存のTaskHub専用Tunnel profileをAAArchive向けに上書き・再pointしない。同じTunnel IDで別runtimeを同時起動する場合は、そのTunnelで許可されたchannel/runtime構成を先に確認する。
+
+この接続手順は2026-12-02時点のTaskHub手順・起動scriptを読み取り専用で確認し、インストール済み`tunnel-client` v0.0.21の`--help`でheader flagsを照合したもの。TaskHubのTunnel ID・profile・キー、AAArchive用profile、ChatGPT登録は参照・変更・作成しておらず、接続smokeも未実施。接続方式の公式説明は[Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)、[ChatGPT custom MCP接続手順](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)、[tunnel-client configuration](https://github.com/openai/tunnel-client/blob/master/docs/configuration.md)を参照する。
+
+MCP経路の公開URL検査は各HTTP要求とredirect前にDNS結果を検証するが、そのIPをHTTP接続へpinせず、検査と接続の間のDNS変更までは防がない。HTTP clientは環境proxy設定を利用できるため、proxy側で名前解決される場合はローカル検査結果と接続先が一致しない可能性がある。この検査を完全なDNS rebinding/proxy境界とは扱わず、MCPはloopbackへbindし、実利用では認証済み既存Secure MCP Tunnelを使う。取得対象はChatGPTが明示選択した公開HTTP(S) URLに限定する。
+
+### I3-A/B ローカル受入結果と残件
+
+2026-12-02のWindows Python 3.14.10 / uv 0.13.7で確認した。
+
+- `uv sync --python 3.14`、`uv run ruff check .`、`uv run ruff format --check .`、`uv run mypy`: 終了コード0。Ruffは68 files、mypyは55 source filesを確認。
+- `uv run pytest -n auto`: 終了コード0、8 workers、116 passed。`uv run pytest -n 0`: 終了コード0、116 passed。3件の追加回帰が同一trip候補爆発、単独メタヒント、候補URL variantと明示状態保持を確認する。
+- 1000件の同一trip原作投稿と89掲載投稿を照合し、candidate group 89件・正しいmatched 89件を確認。trip/UID/日時の単独一致は候補化せず、同番号・本文一致・複数メタ一致による候補と既存の矛盾判定を維持する。
+- MCP SDK clientによる架空fixtureの取得→解析→parse絞込検索→ページング/状態フィルタ付き照合→判断保存、URL variantの取得状態更新、partial単独/混在集計、認証、workspace境界、本文chunk、応答上限を含む回帰を確認。外部サイトやLLMへの通信は使わない。
+- `uv run python scripts/check_code_size.py --worktree`とstage-0検査は終了コード0、各55 Python files。`git diff --check`と`git diff --cached --check`も終了コード0。
+- 2026-12-02時点で`tunnel-client` v0.0.21のsample一覧とhelpをread-only確認し、`sample_mcp_remote_no_auth`、MCP runtime/discovery headerの環境変数参照、OAuth discovery無効化の引数を確認。TaskHubの既存profile手順でもBearer header注入方式を確認し、既存Tunnel ID/profile/key、Tunnel、ChatGPT接続は参照・変更・作成していない。
+- loopback TCP smoke: 固定port `8766`は空き、別のhealth候補`8791`も空きであることを確認。`/health`は`ok`、公式Python SDK clientはinitialize後にprotocol `2026-07-28`を選択し、`tools/list`で17 tools、`tools/call describe`でschema v3を確認した。ローカルBearerはプロセス環境だけで渡し出力しない。これはローカルMCPの実呼出しであり、実ChatGPT接続ではない。
+- Secure MCP Tunnelで認証済みtunnel-clientが固定BearerをMCP runtime/discoveryへ注入する接続手順を記録した。Tunnelの起動・既存設定変更・ChatGPT接続登録と実ChatGPTからのtool call、および実サイトを使うI3-C探索は未実施。I3設計文書はDRAFTのまま。
 
 I1の小さな詳細判断（正規表現の組合せ、same-host基準、未解決候補、対象なしの終了コード、Retry-After上限、source URLなしローカル取込のcache扱い）は上記CLI操作節に記録した。設計詳細は[DRAFTのI1取得・永続化設計](docs/i1-acquisition-design.md)を参照する。このREADMEの運用・受入記録は設計文書の承認状態を変更しない。
 

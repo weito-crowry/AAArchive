@@ -91,7 +91,7 @@ class Workspace:
                     "SELECT id, name, created_at FROM projects ORDER BY rowid LIMIT 1"
                 ).fetchone()
                 if row is None:
-                    raise UnsupportedSchemaError("workspace schema v2 has no project")
+                    raise UnsupportedSchemaError("workspace schema v3 has no project")
                 project = _project_from_row(row)
                 if project.name != cleaned_name:
                     raise WorkspaceConflictError("workspace already belongs to a different project")
@@ -101,7 +101,7 @@ class Workspace:
 
     @classmethod
     def open(cls, root: Path) -> Workspace:
-        """既存のschema v2 workspaceを開く。"""
+        """既存のschema v3 workspaceを開く。"""
         workspace_root = root.expanduser().resolve()
         db_path = workspace_root / "archive.sqlite3"
         if not db_path.is_file():
@@ -173,6 +173,36 @@ class Workspace:
             str(row["kind"]),
             str(row["created_at"]),
         )
+
+    def list_sources(
+        self, *, limit: int = 50, offset: int = 0
+    ) -> tuple[int, tuple[SourceSeed, ...]]:
+        if limit < 1 or limit > 200 or offset < 0:
+            raise InputValidationError("source page must use limit 1-200 and non-negative offset")
+        with connect_database(self.db_path) as connection:
+            ensure_supported_schema(connection)
+            total = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM source_seeds WHERE project_id = ?",
+                    (self.project.id,),
+                ).fetchone()[0]
+            )
+            rows = connection.execute(
+                "SELECT id, project_id, url, kind, created_at FROM source_seeds "
+                "WHERE project_id = ? ORDER BY id LIMIT ? OFFSET ?",
+                (self.project.id, limit, offset),
+            ).fetchall()
+        items = tuple(
+            SourceSeed(
+                int(row["id"]),
+                str(row["project_id"]),
+                str(row["url"]),
+                str(row["kind"]),
+                str(row["created_at"]),
+            )
+            for row in rows
+        )
+        return total, items
 
     def get_artifact(self, sha256: str) -> RawArtifact | None:
         with connect_database(self.db_path) as connection:

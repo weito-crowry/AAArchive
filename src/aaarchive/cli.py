@@ -90,6 +90,12 @@ def build_parser() -> argparse.ArgumentParser:
     acquire.add_argument("--refresh", action="store_true")
     _add_link_filter_arguments(acquire)
 
+    mcp = commands.add_parser("mcp", help="MCP serverを起動する")
+    mcp_commands = mcp.add_subparsers(dest="mcp_command", required=True)
+    mcp_serve = mcp_commands.add_parser("serve", help="認証付きStreamable HTTPをloopbackで起動する")
+    mcp_serve.add_argument("--host")
+    mcp_serve.add_argument("--port", type=int)
+
     links = commands.add_parser("links", help="保存済みHTMLからリンクを抽出する")
     links.add_argument("--workspace", type=Path, required=True)
     links.add_argument("--fetch-id", type=int, required=True)
@@ -160,7 +166,7 @@ def _dispatch(arguments: argparse.Namespace) -> tuple[dict[str, object], int]:
         return {
             "status": "succeeded",
             "migrated": migrated,
-            "schema_version": 2,
+            "schema_version": 3,
         }, 0
     if arguments.command == "adapters" and arguments.adapter_command == "list":
         adapters = default_adapter_registry().list_adapters()
@@ -245,6 +251,11 @@ def _dispatch(arguments: argparse.Namespace) -> tuple[dict[str, object], int]:
                 asdict(acquisition_result),
                 0 if acquisition_result.status == "succeeded" else 1,
             )
+    if arguments.command == "mcp" and arguments.mcp_command == "serve":
+        from aaarchive.mcp.server import serve
+
+        serve(host=arguments.host, port=arguments.port)
+        return {"status": "stopped"}, 0
     raise InputValidationError("unsupported command")
 
 

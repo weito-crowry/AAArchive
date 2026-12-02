@@ -16,6 +16,7 @@ from aaarchive.urls import normalize_http_url
 Clock = Callable[[], datetime]
 Monotonic = Callable[[], float]
 Sleep = Callable[[float], None]
+URLValidator = Callable[[str], None]
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _RETRY_STATUSES = frozenset({408, 429})
 
@@ -81,15 +82,18 @@ class HTTPFetcher:
         clock: Clock | None = None,
         monotonic: Monotonic | None = None,
         sleep: Sleep | None = None,
+        url_validator: URLValidator | None = None,
     ) -> None:
         self.config = config
         self.clock = clock or (lambda: datetime.now(UTC))
         self.monotonic = monotonic or time.monotonic
         self.sleep = sleep or time.sleep
+        self.url_validator = url_validator
         self._host_last_request: dict[tuple[str, int], float] = {}
 
     def fetch(self, client: httpx.Client, url: str) -> HTTPBody:
         requested_url = normalize_http_url(url)
+        self._validate_url(requested_url)
         for attempt in range(1, self.config.max_attempts + 1):
             current_url = requested_url
             seen_urls = {current_url}
@@ -141,6 +145,7 @@ class HTTPFetcher:
                                     content_type,
                                     charset_hint,
                                 ) from error
+                            self._validate_url(next_url)
                             if next_url in seen_urls:
                                 raise self._failure(
                                     "redirect_loop",
@@ -248,6 +253,18 @@ class HTTPFetcher:
                     break
             continue
         raise self._failure("http_transport_error", "HTTP request did not complete.", requested_url)
+
+    def _validate_url(self, url: str) -> None:
+        if self.url_validator is None:
+            return
+        try:
+            self.url_validator(url)
+        except InputValidationError as error:
+            raise self._failure(
+                "unsafe_destination",
+                "HTTP destination is not a public address.",
+                url,
+            ) from error
 
     def _read_body(
         self,

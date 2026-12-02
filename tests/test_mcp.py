@@ -1,0 +1,586 @@
+import asyncio
+import json
+from pathlib import Path
+from typing import Any, cast
+
+import httpx
+import httpx2
+import pytest
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+from starlette.applications import Starlette
+
+from aaarchive.acquisition import AcquisitionService
+from aaarchive.errors import InputValidationError
+from aaarchive.mcp.auth import OAuthJWTConfig
+from aaarchive.mcp.projects import ProjectRegistry
+from aaarchive.mcp.security import PublicURLPolicy
+from aaarchive.mcp.server import MCPSettings, build_http_app
+from aaarchive.mcp.tools import MCPToolset
+from aaarchive.workspace import Workspace
+
+_ARTICLE_URL = "https://yarucha.blog.fc2.com/blog-entry-456.html"
+_THREAD_URL = "https://jbbs.shitaraba.net/bbs/read.cgi/otaku/12368/1700000001/"
+_THREAD_CANONICAL_URL = "https://jbbs.shitaraba.net/bbs/read_archive.cgi/otaku/12368/1700000001/"
+_PARTIAL_THREAD_URL = "https://jbbs.shitaraba.net/bbs/read.cgi/otaku/12368/1700000002/"
+_UNKNOWN_URL = "https://example.com/unknown"
+_FAILED_URL = "https://example.com/not-found"
+_TOKEN = "test-token-with-enough-randomness"
+_BODY = "A" * 18_000 + " distinct fictional AA source passage."
+
+
+def test_mcp_client_acquires_parses_searches_matches_and_records_decision(
+    tmp_path: Path,
+) -> None:
+    asyncio.run(_exercise_mcp(tmp_path))
+
+
+async def _exercise_mcp(tmp_path: Path) -> None:
+    allowed_root = tmp_path / "allowed"
+    workspace = Workspace.init(allowed_root / "fiction", "架空の作品")
+    outside_workspace = Workspace.init(tmp_path / "outside", "範囲外の作品")
+    registry = ProjectRegistry((allowed_root,))
+    calls: list[str] = []
+    article_html = (
+        '<html><title>Fixture</title><div class="aa">'
+        "<dt>7 名前: Writer ◆TripA 2024/01/02(火) 12:00:00 ID:UID7</dt>"
+        f"<dd>{_BODY}</dd>"
+        "<dt>8 名前: OtherWriter ◆TripB 2024/01/03(水) 13:00:00 ID:UID8</dt>"
+        "<dd>This listed post has no matching original thread observation.</dd></div></html>"
+    )
+    thread_html = (
+        "<html><title>Fixture thread</title>"
+        "<dt>7 名前: Writer ◆TripA 2024/01/02(火) 12:00:00 ID:UID7</dt>"
+        f"<dd>{_BODY}</dd></html>"
+    )
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url == httpx.URL(_ARTICLE_URL):
+            content = article_html
+        elif request.url == httpx.URL(_THREAD_URL):
+            content = thread_html
+        elif request.url == httpx.URL(_PARTIAL_THREAD_URL):
+            content = (
+                "<html><title>Partial fixture</title>"
+                "<dt>20 名前: Writer ◆TripB 2024/01/03 12:00:00 ID:UID20</dt></html>"
+            )
+        elif request.url == httpx.URL(_FAILED_URL):
+            return httpx.Response(404, request=request)
+        else:
+            content = "<html><title>Unknown fixture</title><p>unsupported parser</p></html>"
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            content=content.encode("utf-8"),
+            request=request,
+        )
+
+    policy = PublicURLPolicy(resolver=lambda _host, _port: ("93.184.216.34",))
+
+    def acquisition_factory(selected_workspace: Workspace, validator: Any) -> AcquisitionService:
+        return AcquisitionService(
+            selected_workspace,
+            transport=httpx.MockTransport(handle),
+            request_interval_seconds=0,
+            sleep=lambda _seconds: None,
+            url_validator=validator,
+        )
+
+    server = MCPToolset(
+        registry,
+        url_policy=policy,
+        acquisition_factory=acquisition_factory,
+    ).build_server()
+    app = build_http_app(server, token=_TOKEN)
+    mcp_app = cast(Starlette, app.inner)
+    transport = httpx2.ASGITransport(app=app)
+
+    async with httpx2.AsyncClient(
+        transport=transport,
+        base_url="http://127.0.0.1",
+        timeout=30,
+        trust_env=False,
+    ) as unauthenticated:
+        health = await unauthenticated.get("/health")
+        denied = await unauthenticated.get("/mcp")
+        invalid_token = await unauthenticated.get(
+            "/mcp", headers={"Authorization": "Bearer invalid-token"}
+        )
+    assert health.status_code == 200
+    assert denied.status_code == 401
+    assert invalid_token.status_code == 401
+    mcp_lifespan = mcp_app.router.lifespan_context(mcp_app)
+    await mcp_lifespan.__aenter__()
+
+    async with httpx2.AsyncClient(
+        transport=transport,
+        base_url="http://127.0.0.1",
+        headers={"Authorization": f"Bearer {_TOKEN}"},
+        timeout=30,
+        trust_env=False,
+    ) as http_client:
+        async with Client(
+            streamable_http_client("http://127.0.0.1/mcp", http_client=http_client)
+        ) as client:
+            tool_names = {tool.name for tool in (await client.list_tools()).tools}
+            assert {
+                "describe",
+                "project_list",
+                "project_create",
+                "project_status",
+                "source_add",
+                "source_list",
+                "acquire_parse",
+                "parsed_list",
+                "parsed_get",
+                "search_threads",
+                "search_posts",
+                "candidate_add",
+                "candidate_list",
+                "match_article",
+                "match_get",
+                "match_decide",
+                "discovery_status",
+            } <= tool_names
+
+            listed = _decode(await client.call_tool("project_list", {"limit": 20}))
+            assert listed["total"] == 1
+            project_id = listed["projects"][0]["project_id"]
+            assert project_id == workspace.project.id
+            status = _decode(await client.call_tool("project_status", {"project_id": project_id}))
+            assert status["workspace"]["project"]["id"] == project_id
+            assert status["discovery"]["parsed_thread_count"] == 0
+
+            created = _decode(
+                await client.call_tool(
+                    "project_create", {"root_id": "root-1", "name": "Another fixture"}
+                )
+            )
+            assert created["status"] == "succeeded"
+            projects_after_create = _decode(await client.call_tool("project_list", {"limit": 20}))
+            assert projects_after_create["total"] == 2
+            created_status = _decode(
+                await client.call_tool("project_status", {"project_id": created["project_id"]})
+            )
+            assert created_status["workspace"]["project"]["id"] == created["project_id"]
+            assert (
+                await client.call_tool(
+                    "project_status", {"project_id": outside_workspace.project.id}
+                )
+            ).is_error
+            assert (
+                await client.call_tool(
+                    "acquire_parse",
+                    {"project_id": project_id, "urls": ["http://127.0.0.1:8000/private"]},
+                )
+            ).is_error
+
+            source = _decode(
+                await client.call_tool(
+                    "source_add",
+                    {"project_id": project_id, "url": _ARTICLE_URL, "kind": "aggregator_article"},
+                )
+            )
+            assert source["url"] == _ARTICLE_URL
+            sources = _decode(await client.call_tool("source_list", {"project_id": project_id}))
+            assert sources["total"] == 1
+            initial_candidate = _decode(
+                await client.call_tool(
+                    "candidate_add",
+                    {
+                        "project_id": project_id,
+                        "url": _THREAD_CANONICAL_URL,
+                        "reason": "Canonical URL identity regression fixture",
+                    },
+                )
+            )
+
+            acquisition = _decode(
+                await client.call_tool(
+                    "acquire_parse",
+                    {"project_id": project_id, "urls": [_ARTICLE_URL, _THREAD_URL]},
+                )
+            )
+            assert acquisition["status"] == "succeeded"
+            acquired_candidate = _decode(
+                await client.call_tool("candidate_list", {"project_id": project_id})
+            )
+            assert acquired_candidate["items"][0]["id"] == initial_candidate["id"]
+            assert acquired_candidate["items"][0]["status"] == "parsed"
+            article_parse_id = acquisition["results"][0]["parse"]["id"]
+            thread_parse_id = acquisition["results"][1]["parse"]["id"]
+            fetch_ids = [item["acquisition"]["fetch_id"] for item in acquisition["results"]]
+            parse_list = _decode(
+                await client.call_tool(
+                    "parsed_list", {"project_id": project_id, "limit": 1, "offset": 0}
+                )
+            )
+            assert parse_list["total"] == 2
+            assert parse_list["next_offset"] == 1
+            thread_search = _decode(
+                await client.call_tool(
+                    "search_threads",
+                    {"project_id": project_id, "thread_key_contains": "1700000001"},
+                )
+            )
+            assert thread_search["total"] == 1
+            assert thread_search["items"][0]["thread_key"] == "1700000001"
+
+            search = _decode(
+                await client.call_tool(
+                    "search_posts",
+                    {
+                        "project_id": project_id,
+                        "scope": "original",
+                        "parse_id": thread_parse_id,
+                        "number": 7,
+                        "trip_contains": "TripA",
+                        "uid_contains": "UID7",
+                        "limit": 1,
+                    },
+                )
+            )
+            assert search["total"] == 1
+            assert search["items"][0]["parse_id"] == thread_parse_id
+            assert search["items"][0]["body_sample"].startswith("A")
+            listed_parse_search = _decode(
+                await client.call_tool(
+                    "search_posts",
+                    {"project_id": project_id, "scope": "all", "parse_id": article_parse_id},
+                )
+            )
+            assert listed_parse_search["total"] == 2
+            assert all(
+                item["parse_id"] == article_parse_id for item in listed_parse_search["items"]
+            )
+
+            candidate = _decode(
+                await client.call_tool(
+                    "candidate_add",
+                    {
+                        "project_id": project_id,
+                        "url": _THREAD_URL,
+                        "reason": "Fiction fixture source identified for an end-to-end MCP call",
+                        "source_parse_id": article_parse_id,
+                    },
+                )
+            )
+            candidates = _decode(
+                await client.call_tool("candidate_list", {"project_id": project_id})
+            )
+            assert candidates["total"] == 1
+            assert candidates["items"][0]["evidence_count"] == 2
+            assert candidate["id"] == candidates["items"][0]["id"]
+
+            matched = _decode(
+                await client.call_tool(
+                    "match_article",
+                    {
+                        "project_id": project_id,
+                        "article_parse_id": article_parse_id,
+                        "candidate_parse_ids": [thread_parse_id],
+                    },
+                )
+            )
+            assert matched["summary"]["matched"] == 1
+            assert matched["summary"]["unmatched"] == 1
+            match_page = _decode(
+                await client.call_tool(
+                    "match_get",
+                    {
+                        "project_id": project_id,
+                        "match_run_id": matched["id"],
+                        "limit": 1,
+                    },
+                )
+            )
+            assert match_page["candidates"]["total"] == 2
+            assert match_page["candidates"]["next_offset"] == 1
+            assert match_page["candidates"]["items"][0]["mechanical_status"] == "matched"
+            assert match_page["candidates"]["items"][0]["evidence"]["listed_page_offset"] == 0
+            assert (
+                match_page["candidates"]["items"][0]["evidence"]["observation_evidence"][0][
+                    "parse_page_offset"
+                ]
+                == 0
+            )
+            match_candidate_id = match_page["candidates"]["items"][0]["id"]
+            next_page = _decode(
+                await client.call_tool(
+                    "match_get",
+                    {
+                        "project_id": project_id,
+                        "match_run_id": matched["id"],
+                        "limit": 1,
+                        "offset": 1,
+                    },
+                )
+            )
+            assert next_page["candidates"]["total"] == 2
+            assert next_page["candidates"]["items"][0]["mechanical_status"] == "unmatched"
+            matched_page = _decode(
+                await client.call_tool(
+                    "match_get",
+                    {
+                        "project_id": project_id,
+                        "match_run_id": matched["id"],
+                        "mechanical_status": "matched",
+                    },
+                )
+            )
+            assert matched_page["candidates"]["total"] == 1
+            assert matched_page["candidates"]["items"][0]["id"] == match_candidate_id
+            unmatched_page = _decode(
+                await client.call_tool(
+                    "match_get",
+                    {
+                        "project_id": project_id,
+                        "match_run_id": matched["id"],
+                        "listed_post_id": next_page["candidates"]["items"][0]["listed_post_id"],
+                        "mechanical_status": "unmatched",
+                    },
+                )
+            )
+            assert unmatched_page["candidates"]["total"] == 1
+            assert unmatched_page["candidates"]["items"][0]["mechanical_status"] == "unmatched"
+            decision = _decode(
+                await client.call_tool(
+                    "match_decide",
+                    {
+                        "project_id": project_id,
+                        "match_candidate_id": match_candidate_id,
+                        "decision": "adopt",
+                        "reason": "The fictional body and metadata both match",
+                        "actor": "agent",
+                    },
+                )
+            )
+            assert decision["revision"] == 1
+
+            body_page = _decode(
+                await client.call_tool(
+                    "parsed_get",
+                    {
+                        "project_id": project_id,
+                        "parse_id": article_parse_id,
+                        "limit": 1,
+                        "include_body": True,
+                        "body_chars": 5_000,
+                    },
+                )
+            )
+            body_chunk = body_page["page"]["posts"][0]["body"]
+            assert len(body_chunk) == 5_000
+            assert body_page["body_chunk"]["next_offset"] == 5_000
+            assert len(json.dumps(body_page, ensure_ascii=False).encode("utf-8")) <= 60 * 1024
+            body_page_2 = _decode(
+                await client.call_tool(
+                    "parsed_get",
+                    {
+                        "project_id": project_id,
+                        "parse_id": article_parse_id,
+                        "limit": 1,
+                        "include_body": True,
+                        "body_offset": 5_000,
+                        "body_chars": 5_000,
+                    },
+                )
+            )
+            assert body_page_2["page"]["posts"][0]["body"] == _BODY[5_000:10_000]
+            assert body_page_2["body_chunk"]["offset"] == 5_000
+
+            status = _decode(await client.call_tool("discovery_status", {"project_id": project_id}))
+            assert status["candidate_count"] == 1
+            assert status["match_run_count"] == 1
+            assert fetch_ids[0] != fetch_ids[1]
+
+            partial = _decode(
+                await client.call_tool(
+                    "acquire_parse",
+                    {
+                        "project_id": project_id,
+                        "urls": [_PARTIAL_THREAD_URL],
+                        "page_kind": "thread",
+                    },
+                )
+            )
+            assert partial["results"][0]["status"] == "partial"
+            assert partial["status"] == "partial"
+            mixed = _decode(
+                await client.call_tool(
+                    "acquire_parse",
+                    {
+                        "project_id": project_id,
+                        "urls": [_ARTICLE_URL, _PARTIAL_THREAD_URL],
+                    },
+                )
+            )
+            assert [item["status"] for item in mixed["results"]] == ["succeeded", "partial"]
+            assert mixed["status"] == "partial"
+
+            failed = _decode(
+                await client.call_tool(
+                    "acquire_parse", {"project_id": project_id, "urls": [_FAILED_URL]}
+                )
+            )
+            assert failed["results"][0]["status"] == "failed"
+            assert failed["results"][0]["acquisition"]["error_kind"] == "http_status"
+
+            unsupported = _decode(
+                await client.call_tool(
+                    "acquire_parse", {"project_id": project_id, "urls": [_UNKNOWN_URL]}
+                )
+            )
+            assert unsupported["results"][0]["status"] == "unsupported"
+
+            for index in range(20):
+                long_url = f"https://example.com/{index}/" + ("x" * 4_000)
+                added = await client.call_tool(
+                    "source_add",
+                    {"project_id": project_id, "url": long_url, "kind": "unknown"},
+                )
+                assert not added.is_error
+            oversized = _decode(
+                await client.call_tool("source_list", {"project_id": project_id, "limit": 50})
+            )
+            assert oversized["status"] == "response_limited"
+
+    assert calls == [
+        _ARTICLE_URL,
+        _THREAD_URL,
+        _PARTIAL_THREAD_URL,
+        _FAILED_URL,
+        _UNKNOWN_URL,
+    ]
+    await mcp_lifespan.__aexit__(None, None, None)
+
+
+def test_public_url_policy_rejects_internal_addresses_and_redirects(tmp_path: Path) -> None:
+    policy = PublicURLPolicy(
+        resolver=lambda host, _port: ("10.2.3.4",) if host == "example.com" else ("93.184.216.34",)
+    )
+    with pytest.raises(InputValidationError):
+        policy.validate("http://127.0.0.1:8000/private")
+    with pytest.raises(InputValidationError):
+        policy.validate("https://example.com/private")
+    for internal_url in (
+        "http://[::1]:8000/private",
+        "http://[fe80::1]/private",
+        "http://169.254.20.10/private",
+    ):
+        with pytest.raises(InputValidationError):
+            policy.validate(internal_url)
+
+    requested: list[str] = []
+
+    def redirect(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(
+            302,
+            headers={"location": "http://127.0.0.1:9000/metadata"},
+            request=request,
+        )
+
+    workspace = Workspace.init(tmp_path / "workspace", "redirect fixture")
+    with AcquisitionService(
+        workspace,
+        transport=httpx.MockTransport(redirect),
+        request_interval_seconds=0,
+        sleep=lambda _seconds: None,
+        url_validator=lambda url: PublicURLPolicy(
+            resolver=lambda _host, _port: ("93.184.216.34",)
+        ).validate(url),
+    ) as service:
+        result = service.acquire_url("https://example.com/start")
+    assert result.status == "failed"
+    assert result.error_kind == "unsafe_destination"
+    assert requested == ["https://example.com/start"]
+
+
+def test_mcp_settings_require_token_roots_and_loopback_host(tmp_path: Path) -> None:
+    settings = MCPSettings.from_environment(
+        environ={
+            "AAARCHIVE_MCP_TOKEN": _TOKEN,
+            "AAARCHIVE_WORKSPACE_ROOTS": str(tmp_path),
+        }
+    )
+    assert settings.host == "127.0.0.1"
+    assert settings.port == 8765
+    assert settings.oauth is None
+    oauth_settings = MCPSettings.from_environment(
+        environ={
+            "AAARCHIVE_WORKSPACE_ROOTS": str(tmp_path),
+            "AAARCHIVE_MCP_OAUTH_ISSUER_URL": "https://issuer.example.test/",
+            "AAARCHIVE_MCP_OAUTH_RESOURCE_URL": "https://mcp.example.test/mcp",
+            "AAARCHIVE_MCP_OAUTH_JWKS_URL": "https://issuer.example.test/jwks",
+            "AAARCHIVE_MCP_OAUTH_AUDIENCE": "aaarchive-resource",
+        }
+    )
+    assert oauth_settings.token is None
+    assert oauth_settings.oauth is not None
+    assert oauth_settings.oauth.required_scopes == ("aaarchive",)
+    with pytest.raises(InputValidationError):
+        MCPSettings.from_environment(environ={"AAARCHIVE_WORKSPACE_ROOTS": str(tmp_path)})
+    with pytest.raises(InputValidationError):
+        MCPSettings.from_environment(
+            port=0,
+            environ={
+                "AAARCHIVE_MCP_TOKEN": _TOKEN,
+                "AAARCHIVE_WORKSPACE_ROOTS": str(tmp_path),
+            },
+        )
+    with pytest.raises(InputValidationError):
+        MCPSettings.from_environment(
+            host="0.0.0.0",
+            environ={
+                "AAARCHIVE_MCP_TOKEN": _TOKEN,
+                "AAARCHIVE_WORKSPACE_ROOTS": str(tmp_path),
+            },
+        )
+
+
+def test_oauth_mcp_advertises_protected_resource_and_rejects_missing_token(
+    tmp_path: Path,
+) -> None:
+    asyncio.run(_exercise_oauth_metadata(tmp_path))
+
+
+async def _exercise_oauth_metadata(tmp_path: Path) -> None:
+    oauth = OAuthJWTConfig(
+        "https://issuer.example.test/",
+        "https://mcp.example.test/mcp",
+        "https://issuer.example.test/jwks",
+        "aaarchive-resource",
+        ("aaarchive",),
+    )
+    server = MCPToolset(ProjectRegistry((tmp_path,)), oauth=oauth).build_server()
+    tools = await server.list_tools()
+    assert tools
+    assert all(
+        tool.meta == {"securitySchemes": [{"type": "oauth2", "scopes": ["aaarchive"]}]}
+        for tool in tools
+    )
+    app = build_http_app(server, token=None, allowed_hosts=("127.0.0.1", "127.0.0.1:*"))
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app),
+        base_url="http://127.0.0.1",
+        trust_env=False,
+    ) as client:
+        metadata = await client.get("/.well-known/oauth-protected-resource/mcp")
+        denied = await client.get("/mcp")
+    assert metadata.status_code == 200
+    assert metadata.json()["authorization_servers"] == [oauth.issuer_url]
+    assert metadata.json()["resource"] == oauth.resource_server_url
+    assert denied.status_code == 401
+    assert "resource_metadata=" in denied.headers.get("www-authenticate", "")
+
+
+def _decode(result: Any) -> dict[str, Any]:
+    assert not result.is_error, result.content
+    assert len(result.content) == 1
+    serialized = result.content[0].text
+    assert len(serialized.encode("utf-8")) <= 60 * 1024
+    decoded = json.loads(serialized)
+    assert isinstance(decoded, dict)
+    return decoded

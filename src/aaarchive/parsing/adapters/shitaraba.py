@@ -171,6 +171,7 @@ class ShitarabaAdapter:
                         context.final_url,
                         identity_resolver=thread_identity_from_url,
                     ),
+                    body_node is None,
                 )
             )
             if number is None:

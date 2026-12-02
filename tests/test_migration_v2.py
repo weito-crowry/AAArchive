@@ -26,6 +26,13 @@ _V2_TABLES = (
     "parse_diagnostics",
     "parse_records",
 )
+_V3_TABLES = (
+    "match_decisions",
+    "match_candidates",
+    "match_runs",
+    "candidate_evidence",
+    "discovery_candidates",
+)
 
 
 def _v1_workspace(tmp_path: Path) -> tuple[Path, SourceSeed, FetchRecord, bytes, str]:
@@ -47,7 +54,7 @@ def _v1_workspace(tmp_path: Path) -> tuple[Path, SourceSeed, FetchRecord, bytes,
         charset_hint="utf-8",
     )
     with connect_database(workspace.db_path) as connection:
-        for table in _V2_TABLES:
+        for table in _V3_TABLES + _V2_TABLES:
             connection.execute(f"DROP TABLE {table}")
         connection.execute("PRAGMA user_version = 1")
     return root, seed, fetch, content, artifact.relative_path
@@ -68,11 +75,11 @@ def test_migrate_v1_preserves_i1_records_and_raw_bytes(tmp_path: Path) -> None:
     assert artifact.relative_path == relative_path
     assert RawStore(root).read(fetch.artifact_sha256) == content
     with connect_database(workspace.db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
         assert connection.execute("SELECT COUNT(*) FROM parse_records").fetchone()[0] == 0
 
 
-def test_migrate_v2_is_idempotent(tmp_path: Path) -> None:
+def test_migrate_v3_is_idempotent(tmp_path: Path) -> None:
     workspace = Workspace.init(tmp_path / "archive", "移行済み")
 
     assert migrate_workspace(workspace.root) is False
