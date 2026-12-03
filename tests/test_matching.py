@@ -1,8 +1,11 @@
 from pathlib import Path
 from typing import cast
 
+import pytest
+
+import aaarchive.discovery.matching as matching
 from aaarchive.discovery.matching import match_posts
-from aaarchive.discovery.models import ListedPostInput, OriginalPostInput
+from aaarchive.discovery.models import ListedPostInput, MatchCandidateInput, OriginalPostInput
 from aaarchive.discovery.service import DiscoveryService
 from aaarchive.parsing.service import ParseService
 from aaarchive.raw_store import RawStore
@@ -451,3 +454,238 @@ def test_trip_uid_alone_is_filtered_but_datetime_trip_conflict_is_retained() -> 
     assert by_listed_post[1].evidence["candidate_count"] == 0
     assert by_listed_post[2].mechanical_status == "conflict"
     assert by_listed_post[2].evidence["conflicts"] == ["number"]
+
+
+def test_matching_index_compares_only_candidate_groups_and_keeps_body_conflicts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listed = ListedPostInput(
+        1,
+        1,
+        2,
+        "TripA",
+        "UID2",
+        "2024/01/01(月) 12:00:00",
+        "A distinctive fictional passage with enough text for exact comparison.",
+        "present",
+    )
+    originals = tuple(
+        OriginalPostInput(
+            index,
+            1,
+            None,
+            1,
+            "shitaraba",
+            "board",
+            "thread",
+            index,
+            index + 100,
+            f"Trip{index}",
+            f"UID{index}",
+            f"2024/01/01(月) 12:{index % 60:02d}:00",
+            f"unrelated fictional original post {index:04d}",
+            "present",
+        )
+        for index in range(2, 1002)
+    ) + (
+        OriginalPostInput(
+            2000,
+            2,
+            None,
+            2,
+            "shitaraba",
+            "board",
+            "other-thread",
+            1,
+            5000,
+            "OtherTrip",
+            "OTHER",
+            "2024/01/02(火) 12:00:00",
+            listed.body,
+            "present",
+        ),
+    )
+    comparison_count = 0
+    original_compare = matching._compare
+
+    def counted_compare(
+        listed_post: ListedPostInput,
+        original_post: OriginalPostInput,
+        *_prepared: object,
+        **_prepared_keywords: object,
+    ) -> dict[str, object]:
+        nonlocal comparison_count
+        comparison_count += 1
+        return original_compare(listed_post, original_post)
+
+    monkeypatch.setattr(matching, "_compare", counted_compare)
+    candidates, summary = matching.match_posts((listed,), originals)
+
+    assert comparison_count == 1
+    assert summary["candidate_group_count"] == 1
+    assert candidates[0].mechanical_status == "conflict"
+    assert candidates[0].evidence["conflicts"] == ["number", "trip", "uid", "datetime"]
+
+
+def test_indexed_match_posts_is_equivalent_to_brute_force_reference() -> None:
+    listed_posts = tuple(
+        ListedPostInput(
+            index,
+            index,
+            (None, 1, 2, 4)[index % 4],
+            (None, "TripA", "TripB")[index % 3],
+            (None, "UID1", "UID2")[index % 3],
+            (None, "2024/01/01(月) 12:00:00", "2024/01/02(火) 12:00:00")[index % 3],
+            (
+                "A distinctive fictional passage with enough detail for a match.",
+                "Cafe\u0301\r\ncontinued fictional passage with enough detail.",
+                "short",
+                "",
+                "   ",
+            )[index % 5],
+            ("present", "empty", "missing", "deleted")[index % 4],
+        )
+        for index in range(1, 13)
+    )
+    originals = tuple(
+        OriginalPostInput(
+            index,
+            index % 4 + 1,
+            (None, 9, 10)[index % 3],
+            index % 7 + 1,
+            "shitaraba",
+            "board",
+            None if index % 5 == 0 else f"thread-{index % 3}",
+            index,
+            (None, 1, 2, 3, 4)[index % 5],
+            (None, "TripA", "TripB")[index % 3],
+            (None, "UID1", "UID2")[index % 3],
+            (None, "2024/01/01(月) 12:00:00", "2024/01/03(水) 12:00:00")[index % 3],
+            (
+                "A distinctive fictional passage with enough detail for a match.",
+                "Café\ncontinued fictional passage with enough detail.",
+                "short",
+                "",
+                "   ",
+            )[index % 5],
+            ("present", "empty", "missing", "deleted")[index % 4],
+        )
+        for index in range(1, 81)
+    ) + (
+        OriginalPostInput(
+            100,
+            10,
+            None,
+            4,
+            "shitaraba",
+            "board",
+            "thread-0",
+            100,
+            1,
+            "TripA",
+            "UID1",
+            "2024/01/01(月) 12:00:00",
+            "A distinctive fictional passage with enough detail for a match.",
+            "present",
+        ),
+    )
+
+    actual = match_posts(listed_posts, originals)
+    expected = _brute_force_match_posts(listed_posts, originals)
+
+    assert actual == expected
+
+
+def _brute_force_match_posts(
+    listed_posts: tuple[ListedPostInput, ...],
+    original_posts: tuple[OriginalPostInput, ...],
+) -> tuple[tuple[MatchCandidateInput, ...], dict[str, object]]:
+    grouped: dict[tuple[object, ...], list[OriginalPostInput]] = {}
+    for original in original_posts:
+        grouped.setdefault(matching._post_group_key(original), []).append(original)
+    outputs: list[MatchCandidateInput] = []
+    counts = {"matched": 0, "ambiguous": 0, "unmatched": 0, "conflict": 0}
+    candidate_group_total = 0
+    for listed in listed_posts:
+        matches: list[
+            tuple[tuple[object, ...], list[OriginalPostInput], list[dict[str, object]]]
+        ] = []
+        for key, observations in grouped.items():
+            evidence_rows = [matching._compare(listed, observation) for observation in observations]
+            if any(matching._has_evidence(evidence) for evidence in evidence_rows):
+                matches.append((key, observations, evidence_rows))
+        if not matches:
+            counts["unmatched"] += 1
+            outputs.append(
+                MatchCandidateInput(
+                    listed.id,
+                    None,
+                    "unmatched",
+                    {
+                        "listed_number": listed.number,
+                        "listed_body_state": listed.body_state,
+                        "candidate_count": 0,
+                        "observation_ids": [],
+                    },
+                )
+            )
+            continue
+        candidate_group_total += len(matches)
+        qualified = [
+            index
+            for index, (_, _, evidence_rows) in enumerate(matches)
+            if any(matching._qualifies(evidence) for evidence in evidence_rows)
+        ]
+        statuses = [
+            "conflict"
+            if any(matching._has_conflict(evidence) for evidence in evidence_rows)
+            and not any(
+                matching._qualifies(evidence) and not matching._has_conflict(evidence)
+                for evidence in evidence_rows
+            )
+            else "ambiguous"
+            for _, _, evidence_rows in matches
+        ]
+        if len(qualified) == 1:
+            statuses[qualified[0]] = "matched"
+        elif len(qualified) > 1:
+            for index in qualified:
+                statuses[index] = "ambiguous"
+        if "matched" in statuses:
+            counts["matched"] += 1
+        elif "ambiguous" in statuses:
+            counts["ambiguous"] += 1
+        elif "conflict" in statuses:
+            counts["conflict"] += 1
+        else:
+            counts["unmatched"] += 1
+        for (_, observations, evidence_rows), status in zip(matches, statuses, strict=True):
+            ranked = sorted(
+                zip(observations, evidence_rows, strict=True),
+                key=lambda pair: matching._observation_rank(pair[0], pair[1]),
+                reverse=True,
+            )
+            representative = ranked[0][0]
+            evidence = dict(ranked[0][1])
+            evidence["candidate_count"] = len(matches)
+            evidence["observation_ids"] = sorted({item.id for item in observations})
+            evidence["parse_ids"] = sorted({item.parse_id for item in observations})
+            evidence["observation_evidence"] = [
+                {
+                    "observation_id": item.id,
+                    "parse_id": item.parse_id,
+                    "ordinal": item.ordinal,
+                    "parse_page_offset": max(item.ordinal - 1, 0),
+                    "conflicts": compared["conflicts"],
+                    "body_state": compared["original_body_state"],
+                }
+                for item, compared in ranked
+            ]
+            outputs.append(MatchCandidateInput(listed.id, representative.id, status, evidence))
+    summary: dict[str, object] = {
+        "listed_post_count": len(listed_posts),
+        "candidate_group_count": candidate_group_total,
+        **counts,
+        "rules_revision": matching.MATCH_RULES_REVISION,
+    }
+    return tuple(outputs), summary

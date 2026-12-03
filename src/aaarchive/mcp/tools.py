@@ -10,6 +10,11 @@ from mcp.server.mcpserver import MCPServer
 
 from aaarchive import __version__
 from aaarchive.acquisition import AcquisitionService
+from aaarchive.discovery.bulk_matching import (
+    MAX_BULK_ARTICLE_PARSE_IDS,
+    MAX_MATCH_CANDIDATE_PARSE_IDS,
+    MAX_THREAD_PARSE_POOL_IDS,
+)
 from aaarchive.discovery.service import CandidateStatus, DiscoveryService, MechanicalStatus
 from aaarchive.errors import InputValidationError
 from aaarchive.http_acquisition import URLValidator
@@ -108,6 +113,7 @@ class MCPToolset:
                         "candidate_add",
                         "candidate_list",
                         "match_article",
+                        "match_articles",
                         "match_get",
                         "match_decide",
                         "discovery_status",
@@ -116,6 +122,12 @@ class MCPToolset:
                     "body_opt_in": True,
                     "body_chunk_max_chars": _MAX_BODY_CHARS,
                     "batch_url_max": _MAX_BATCH_URLS,
+                    "match_articles_limits": {
+                        "article_parse_ids_max": MAX_BULK_ARTICLE_PARSE_IDS,
+                        "thread_parse_ids_max": MAX_THREAD_PARSE_POOL_IDS,
+                        "selected_thread_parse_ids_max": MAX_MATCH_CANDIDATE_PARSE_IDS,
+                        "date_format": "YYYY/MM/DD(weekday) HH:MM:SS",
+                    },
                     "workspace_roots": self.registry.roots_for_tools(),
                 }
             )
@@ -471,6 +483,19 @@ class MCPToolset:
                 article_parse_id, candidate_parse_ids
             )
             return _render(asdict(run))
+
+        @register_tool(
+            "Select dated thread parses from an explicit pool and match up to ten article parses."
+        )
+        def match_articles(
+            project_id: str,
+            article_parse_ids: list[int],
+            thread_parse_ids: list[int],
+        ) -> str:
+            report = DiscoveryService(self.registry.get(project_id).workspace).match_articles(
+                article_parse_ids, thread_parse_ids
+            )
+            return _render(asdict(report))
 
         @register_tool("Read a match run and one paginated page of its evidence.")
         def match_get(

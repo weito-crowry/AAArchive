@@ -4,6 +4,14 @@ import hashlib
 import json
 from typing import Literal
 
+from aaarchive.discovery.bulk_matching import (
+    MAX_BULK_ARTICLE_PARSE_IDS,
+    MAX_MATCH_CANDIDATE_PARSE_IDS,
+    MAX_THREAD_PARSE_POOL_IDS,
+    MatchArticlesItem,
+    MatchArticlesReport,
+    select_match_candidates,
+)
 from aaarchive.discovery.identity import normalize_candidate_url
 from aaarchive.discovery.matching import MATCH_RULES_REVISION, match_posts
 from aaarchive.discovery.models import (
@@ -161,8 +169,11 @@ class DiscoveryService:
     ) -> MatchRun:
         if article_parse_id < 1:
             raise InputValidationError("article_parse_id must be positive")
-        if len(candidate_parse_ids) > 20:
-            raise InputValidationError("at most 20 candidate thread parses can be matched at once")
+        if len(candidate_parse_ids) > MAX_MATCH_CANDIDATE_PARSE_IDS:
+            raise InputValidationError(
+                "at most "
+                f"{MAX_MATCH_CANDIDATE_PARSE_IDS} candidate thread parses can be matched at once"
+            )
         if any(parse_id < 1 for parse_id in candidate_parse_ids):
             raise InputValidationError("candidate parse IDs must be positive")
         unique_ids = tuple(sorted(set(candidate_parse_ids)))
@@ -196,6 +207,112 @@ class DiscoveryService:
             candidates=candidates,
         )
         return run
+
+    def match_articles(
+        self,
+        article_parse_ids: tuple[int, ...] | list[int],
+        thread_parse_ids: tuple[int, ...] | list[int],
+    ) -> MatchArticlesReport:
+        """日時範囲で候補threadを選び、既存の1記事照合を順番に実行する。"""
+        if not article_parse_ids or len(article_parse_ids) > MAX_BULK_ARTICLE_PARSE_IDS:
+            raise InputValidationError(
+                f"article_parse_ids must contain 1 to {MAX_BULK_ARTICLE_PARSE_IDS} IDs"
+            )
+        if len(thread_parse_ids) > MAX_THREAD_PARSE_POOL_IDS:
+            raise InputValidationError(
+                f"thread_parse_ids must contain at most {MAX_THREAD_PARSE_POOL_IDS} IDs"
+            )
+        if any(parse_id < 1 for parse_id in (*article_parse_ids, *thread_parse_ids)):
+            raise InputValidationError("parse IDs must be positive")
+        if len(set(article_parse_ids)) != len(article_parse_ids):
+            raise InputValidationError("article_parse_ids must not contain duplicates")
+        if len(set(thread_parse_ids)) != len(thread_parse_ids):
+            raise InputValidationError("thread_parse_ids must not contain duplicates")
+
+        article_inputs, thread_inputs = self.repository.match_date_observations(
+            tuple(article_parse_ids), tuple(thread_parse_ids)
+        )
+        results: list[MatchArticlesItem] = []
+        for article_input in article_inputs:
+            selection = select_match_candidates(article_input, thread_inputs)
+            if selection.hold_reason is not None:
+                results.append(
+                    MatchArticlesItem(
+                        article_input.parse_id,
+                        "held",
+                        selection.hold_reason,
+                        None,
+                        None,
+                        selection.article_date_range,
+                        selection.eligible_candidate_parse_ids,
+                        selection.selected_candidate_parse_ids,
+                        selection.candidate_evaluations,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                )
+                continue
+            try:
+                run = self.match_article(
+                    article_input.parse_id, selection.selected_candidate_parse_ids
+                )
+            except InputValidationError as error:
+                results.append(
+                    MatchArticlesItem(
+                        article_input.parse_id,
+                        "failed",
+                        None,
+                        type(error).__name__,
+                        "match_article_rejected_selected_parses",
+                        selection.article_date_range,
+                        selection.eligible_candidate_parse_ids,
+                        selection.selected_candidate_parse_ids,
+                        selection.candidate_evaluations,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                )
+            except Exception as error:
+                results.append(
+                    MatchArticlesItem(
+                        article_input.parse_id,
+                        "failed",
+                        None,
+                        type(error).__name__,
+                        "match_article_failed",
+                        selection.article_date_range,
+                        selection.eligible_candidate_parse_ids,
+                        selection.selected_candidate_parse_ids,
+                        selection.candidate_evaluations,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                )
+            else:
+                results.append(
+                    MatchArticlesItem(
+                        article_input.parse_id,
+                        "run_available",
+                        None,
+                        None,
+                        None,
+                        selection.article_date_range,
+                        selection.eligible_candidate_parse_ids,
+                        selection.selected_candidate_parse_ids,
+                        selection.candidate_evaluations,
+                        run.id,
+                        run.reused,
+                        run.status,
+                        run.summary,
+                    )
+                )
+        return MatchArticlesReport(tuple(thread_parse_ids), tuple(results))
 
     def get_match(
         self,
