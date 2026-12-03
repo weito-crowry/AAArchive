@@ -5,6 +5,7 @@ from aaarchive.parsing.adapters.base import SiteAdapter
 from aaarchive.parsing.adapters.fc2 import FC2ArticleAdapter
 from aaarchive.parsing.adapters.r401 import R401IndexAdapter
 from aaarchive.parsing.adapters.shitaraba import ShitarabaAdapter
+from aaarchive.parsing.adapters.yarufox import YarufoxAdapter
 from aaarchive.parsing.adapters.yaruobook import YaruobookAdapter
 from aaarchive.parsing.models import AdapterInfo, Diagnostic, PageKind
 
@@ -100,5 +101,11 @@ class AdapterRegistry:
 
 def default_adapter_registry() -> AdapterRegistry:
     return AdapterRegistry(
-        (ShitarabaAdapter(), R401IndexAdapter(), FC2ArticleAdapter(), YaruobookAdapter())
+        (
+            ShitarabaAdapter(),
+            R401IndexAdapter(),
+            FC2ArticleAdapter(),
+            YaruobookAdapter(),
+            YarufoxAdapter(),
+        )
     )
