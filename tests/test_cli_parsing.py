@@ -51,6 +51,7 @@ def test_adapters_list_and_project_migrate_emit_json(
         "shitaraba",
         "r401",
         "fc2_yarucha",
+        "yaruobook",
     }
 
     assert cli.main(["project", "migrate", "--workspace", str(workspace.root)]) == 0

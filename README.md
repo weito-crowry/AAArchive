@@ -203,6 +203,22 @@ MCP経路の公開URL検査は各HTTP要求とredirect前にDNS結果を検証�
 
 I1の小さな詳細判断（正規表現の組合せ、same-host基準、未解決候補、対象なしの終了コード、Retry-After上限、source URLなしローカル取込のcache扱い）は上記CLI操作節に記録した。設計詳細は[DRAFTのI1取得・永続化設計](docs/i1-acquisition-design.md)を参照する。このREADMEの運用・受入記録は設計文書の承認状態を変更しない。
 
+## やる夫BOOK（yaruobook.jp）I2 adapter
+
+`yaruobook` adapter revision 1は、実ページで確認したWordPress query形式の`?p=<post id>`個別記事と`?cat=<category id>`カテゴリ一覧を解析する。記事identityはcanonical URLにある`p`値を優先し、canonicalがpretty permalinkでも取得URLまたは記事markupのWordPress post IDを利用する。記事タイトルは`.entry-title`、記事公開日時は`time[datetime]`から取得する。
+
+個別記事は`#main`内の記事の`.entry-content`にある`dl > dt.author-res-dt`と直後の`dd.author-res`を掲載投稿として扱う。共通I2 header parserで元番号、名前、trip、日時表記、uidを抽出し、日時にtimezoneが明記されない場合はISO日時を補わない。`br`、NBSP、タブ、全角空白を含むAA本文は共通HTML text extractorの結果を保持する。`#comments`、sidebar、広告、記事外のカードは投稿にしない。本文欠落はレス番号を詰めずpartial診断として残す。
+
+記事footerのカテゴリリンクと`relatedPosts*`の前後話・関連話リンクを`source_link_candidates`へ保存する。投稿本文内の引用リンクは記事候補にせず、原作thread候補は投稿本文外で既存したらばURL identityとして認識できた場合だけ記録する。カテゴリ一覧では`#main article.entry-card`の見出しと外側の`entry-card-wrap` URLを表示順に抽出する。リンクカードの元表示文字列と公開日表記を保持し、sidebarのカードは除外する。episode hintは明示した値を確認できない場合に推測しない。
+
+### 保存原本による確認
+
+2026-12-04、既存fetch `https://yaruobook.jp/?p=31639`（HTTP 200、UTF-8、945,274 bytes、SHA-256 `e876fd3df27342260111831da33c69091f26453554e74d98d478b4443a18205b`）を正本として、既存作品workspaceを変更せず隔離コピーで再解析した。記事タイトルは「やる夫はセカンドライフを送るようです　プロローグ」、`?p=31639`がcanonical URL、掲載投稿95件、番号11〜116、欠落body 0件、診断0件だった。95件すべてでheader・本文を保存原本と照合した。名前欄は0件、trip・日時表記・uidは各95件で観測でき、timezoneなしの日時からISO日時は作らない。番号は95件すべて異なり、範囲内の欠番`18, 30, 45, 51, 52, 68, 74, 82, 84, 94, 102`を補完せず保持する。記事ページのWordPressコメント3件は主記事の外側にあり、掲載投稿に含めない。記事に原作スレッドURLは見つからず、`original_thread_url`はnull。
+
+記事中のカテゴリリンク`https://yaruobook.jp/?cat=591`を一覧候補として確認し、このURLだけをI1経路で同じ隔離workspaceへ取得した（HTTP 200、UTF-8、904,374 bytes、SHA-256 `7df2b3d9e55c4c3936f3fb31b2973cd98134cb7aa2c1c61c10a21ddbece9f152`）。カテゴリ見出しは「やる夫はセカンドライフを送るようです」、そのページの作品カード120件を順序どおり解析できた。記事にはカテゴリリンクがあり、tagリンクは観測できなかった。記事上には次話`https://yaruobook.jp/?p=31640`、第2話`https://yaruobook.jp/?p=31641`、第3話`https://yaruobook.jp/?p=31677`、番外編`https://yaruobook.jp/?p=31678`へのリンクもあった。これらは候補リンクとして保持し、作品・原作対応や一覧全体の完全性は確定していない。
+
+実保存HTML、AA本文、SQLite workspaceはGitに含めず、回帰テストは架空fixtureを使う。隔離workspaceでの解析は記事95件とカテゴリ120件が`succeeded`、diagnostics 0。元workspaceのparse ID 1は`unsupported`のままであり、実作品workspaceへのparse書込みや原本再取得は行っていない。対応URLの判定はこの実証で確認したWordPress query形式に限る。記事・カテゴリの取得結果は原本時点の観測であり、Web上の現在状態や個別原作threadの探索結果ではない。
+
 ## 品質検査
 
 ```powershell
