@@ -219,6 +219,20 @@ I1の小さな詳細判断（正規表現の組合せ、same-host基準、未解
 
 実保存HTML、AA本文、SQLite workspaceはGitに含めず、回帰テストは架空fixtureを使う。隔離workspaceでの解析は記事95件とカテゴリ120件が`succeeded`、diagnostics 0。元workspaceのparse ID 1は`unsupported`のままであり、実作品workspaceへのparse書込みや原本再取得は行っていない。対応URLの判定はこの実証で確認したWordPress query形式に限る。記事・カテゴリの取得結果は原本時点の観測であり、Web上の現在状態や個別原作threadの探索結果ではない。
 
+## やる夫FOX過去ログ（yarufox.sakura.ne.jp）I2 adapter
+
+`yarufox` adapter revision 1は、確認した`https://yarufox.sakura.ne.jp/FOX/kako/{4桁}/{5桁}/{10桁}.html`形式の過去ログthreadを解析する。2つのディレクトリ値がthread IDの先頭4桁・5桁と一致するURLだけを認識し、identityを`provider=yarufox`、`board_key=FOX`、`thread_key=<10桁ID>`として保存する。query/fragmentはidentityから除き、canonical URLはHTTPSの保存パスとする。
+
+投稿は`dl`直下の`dt`と直後の`dd`から抽出し、共通I2 header parserで元番号、名前、trip、email、日時原表記、uidを保存する。`br`は改行として、全角空白・entity復元後の文字・タブ等は共通text extractorのまま保持する。本文の`>>番号`は投稿参照として保存する。ページ外の広告等は投稿や原作候補に混ぜない。
+
+ページ内ナビゲーションの掲示板トップ`/FOX/`と過去ログ倉庫`/FOX/kako/`を`source_link_candidates`へ保存し、threadページをrepositoryから読み戻す場合も返す。保存ページに作品別旧スレ一覧や次スレへの直接リンクはなく、倉庫URLだけを候補として確認したため、倉庫一覧自体の解析・自動追跡は対応範囲外。投稿内アンカーが確認された別形式、他ホストや別ディレクトリ形式も未対応。
+
+### 保存原本による確認
+
+2026-12-04、既存fetchの保存原本（SHA-256一致、5,116,643 bytes）を一時隔離workspaceへコピーしてI2 parse serviceで解析した。ページタイトルは「やる夫はセカンドライフを送るようです　25スレ目」、identityのthread keyは`1577544220`。投稿2,987件を番号1〜2,987の連番で抽出し、うち1,987件は番号1,000超。日時は2019-12-28 23:43:40〜2022-03-05 03:26:20、本文欠落・空本文はいずれも0件。名前1,041件、trip 1,955件、email 2,977件、日時とuidは各2,987件で抽出した。本文は合計3,156,729文字、改行76,185個、全角空白816,862個を保持し、SQLiteへの隔離保存後の全投稿番号・header・本文も解析結果と一致した。作品DBの読み書きや原本再取得はしていない。
+
+原本のmeta charsetはShift_JIS表記だが、その指定でのstrict decodeに失敗しCP932検出へfallbackするため、標準parse結果は`meta_charset_decode_failed`診断付き`partial`となる。`cp932`指定時もmeta表記との不一致診断`charset_declaration_conflict`付き`partial`だが、いずれも投稿2,987件は読み出せた。文字コード診断を消して`succeeded`扱いにはしない。投稿内の参照33件は`>>番号`引用表記で、リンク形式の参照はなかった。ページ内の次スレ直接リンクはなく、掲示板トップと過去ログ倉庫へのリンクを各2回確認し、候補は各URL1件に重複整理した。実HTML、AA本文、DBはGitに含めず、回帰fixtureは架空データを使用する。
+
 ## 品質検査
 
 ```powershell

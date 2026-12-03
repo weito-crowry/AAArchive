@@ -45,10 +45,11 @@ def test_default_registry_keeps_index_and_article_hosts_separate() -> None:
 
     adapters = {adapter.adapter_id: adapter for adapter in registry.list_adapters()}
 
-    assert set(adapters) == {"shitaraba", "r401", "fc2_yarucha", "yaruobook"}
+    assert set(adapters) == {"shitaraba", "r401", "fc2_yarucha", "yaruobook", "yarufox"}
     assert adapters["r401"].page_kinds == ("aggregator_index",)
     assert adapters["fc2_yarucha"].page_kinds == ("aggregator_article",)
     assert adapters["yaruobook"].page_kinds == ("aggregator_index", "aggregator_article")
+    assert adapters["yarufox"].page_kinds == ("thread",)
     assert isinstance(registry.by_id("fc2_yarucha"), FC2ArticleAdapter)
     assert isinstance(registry.by_id("r401"), R401IndexAdapter)
 

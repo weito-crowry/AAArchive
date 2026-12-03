@@ -219,8 +219,15 @@ class ParseRepository:
             if record.page_kind == "thread":
                 identity, title = self._read_thread(connection, parse_id)
                 posts = self._read_thread_posts(connection, parse_id, limit, offset, include_body)
+                links = self._read_source_links(connection, parse_id)
                 return ParsePage(
-                    "thread", record.status, title, identity, posts=posts, diagnostics=diagnostics
+                    "thread",
+                    record.status,
+                    title,
+                    identity,
+                    posts=posts,
+                    source_links=links,
+                    diagnostics=diagnostics,
                 )
             if record.page_kind == "board_index":
                 board_entries = self._read_board_entries(connection, parse_id, limit, offset)
