@@ -45,9 +45,10 @@ def test_default_registry_keeps_index_and_article_hosts_separate() -> None:
 
     adapters = {adapter.adapter_id: adapter for adapter in registry.list_adapters()}
 
-    assert set(adapters) == {"shitaraba", "r401", "fc2_yarucha"}
+    assert set(adapters) == {"shitaraba", "r401", "fc2_yarucha", "yaruobook"}
     assert adapters["r401"].page_kinds == ("aggregator_index",)
     assert adapters["fc2_yarucha"].page_kinds == ("aggregator_article",)
+    assert adapters["yaruobook"].page_kinds == ("aggregator_index", "aggregator_article")
     assert isinstance(registry.by_id("fc2_yarucha"), FC2ArticleAdapter)
     assert isinstance(registry.by_id("r401"), R401IndexAdapter)
 
@@ -171,3 +172,21 @@ def test_fc2_parse_persists_present_empty_and_missing_body_states(tmp_path: Path
             )
         ]
     assert states == ["present", "empty", "missing"]
+
+
+def test_yaruobook_parse_flows_through_default_registry_and_repository(tmp_path: Path) -> None:
+    article_url = "https://yaruobook.jp/?p=900001"
+    html = (Path(__file__).parent / "fixtures" / "yaruobook_article.html").read_bytes()
+    workspace, fetch = _workspace_with_fetch(tmp_path, article_url, html)
+
+    result = ParseService(workspace).parse_fetch(fetch.id)
+    page = ParseRepository(workspace).get_page(result.record.id, include_body=True)
+
+    assert result.record.adapter_id == "yaruobook"
+    assert result.record.page_kind == "aggregator_article"
+    assert result.record.status == "partial"
+    assert page is not None and page.article is not None
+    assert page.article.article_key == "900001"
+    assert [post.original_number for post in page.posts] == [711, 713]
+    assert page.posts[0].body == " 　AA\u00a0line\n　次の行\t末尾 "
+    assert any(link.purpose == "category_index_candidate" for link in page.source_links)
