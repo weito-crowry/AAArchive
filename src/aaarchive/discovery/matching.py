@@ -8,7 +8,7 @@ from aaarchive.discovery.models import (
     OriginalPostInput,
 )
 
-MATCH_RULES_REVISION = "i3-match-2"
+MATCH_RULES_REVISION = "i3-match-3"
 _MIN_INFORMATIVE_BODY_CHARS = 24
 
 
@@ -192,7 +192,9 @@ def _compare(listed: ListedPostInput, original: OriginalPostInput) -> dict[str, 
 def _has_evidence(evidence: dict[str, object]) -> bool:
     if any(evidence[key] is True for key in ("number_match", "body_exact", "body_normalized")):
         return True
-    return sum(evidence[key] is True for key in ("trip_match", "uid_match", "datetime_match")) >= 2
+    return evidence["datetime_match"] is True and any(
+        evidence[key] is True for key in ("trip_match", "uid_match")
+    )
 
 
 def _has_conflict(evidence: dict[str, object]) -> bool:

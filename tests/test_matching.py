@@ -306,7 +306,7 @@ def test_common_trip_does_not_expand_eighty_nine_posts_to_thousand_candidates(
     run = service.match_article(article_id, [thread_id])
     result = service.get_match(run.id, limit=100)
 
-    assert run.rules_revision == "i3-match-2"
+    assert run.rules_revision == "i3-match-3"
     assert run.summary["matched"] == 89
     assert run.summary["candidate_group_count"] == 89
     assert result.candidates.total == 89
@@ -380,3 +380,74 @@ def test_single_trip_uid_or_datetime_match_is_only_a_search_hint() -> None:
     assert summary["candidate_group_count"] == 0
     assert candidates[0].mechanical_status == "unmatched"
     assert candidates[0].evidence["candidate_count"] == 0
+
+
+def test_trip_uid_alone_is_filtered_but_datetime_trip_conflict_is_retained() -> None:
+    listed_posts = (
+        ListedPostInput(
+            1,
+            1,
+            10,
+            "SharedTrip",
+            "SharedUID",
+            "2024/01/01 10:00:00",
+            "listed passage for post ten",
+            "present",
+        ),
+        ListedPostInput(
+            2,
+            2,
+            20,
+            "DateTrip",
+            None,
+            "2024/01/01 12:00:00",
+            "listed passage for post twenty",
+            "present",
+        ),
+    )
+    common_trip_uid_posts = tuple(
+        OriginalPostInput(
+            11 + index,
+            1,
+            None,
+            1,
+            "shitaraba",
+            "board",
+            "thread",
+            index + 1,
+            1001 + index,
+            "SharedTrip",
+            "SharedUID",
+            f"2024/01/01 {index // 60:02d}:{index % 60:02d}:00",
+            f"different fictional original passage {index}",
+            "present",
+        )
+        for index in range(100)
+    )
+    original_posts = common_trip_uid_posts + (
+        OriginalPostInput(
+            111,
+            1,
+            None,
+            1,
+            "shitaraba",
+            "board",
+            "thread",
+            101,
+            21,
+            "DateTrip",
+            None,
+            "2024/01/01 12:00:00",
+            "different original passage for post twenty one",
+            "present",
+        ),
+    )
+
+    candidates, summary = match_posts(listed_posts, original_posts)
+
+    assert summary["candidate_group_count"] == 1
+    by_listed_post = {item.listed_post_id: item for item in candidates}
+    assert by_listed_post[1].mechanical_status == "unmatched"
+    assert by_listed_post[1].evidence["candidate_count"] == 0
+    assert by_listed_post[2].mechanical_status == "conflict"
+    assert by_listed_post[2].evidence["conflicts"] == ["number"]
