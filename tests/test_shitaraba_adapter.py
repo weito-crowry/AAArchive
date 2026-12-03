@@ -66,6 +66,42 @@ def test_thread_parser_retains_duplicate_and_unknown_numbers_without_reindexing(
     }
 
 
+def test_thread_parser_handles_large_archives_without_dt_dd_end_tags() -> None:
+    post_count = 600
+    post_markup = "".join(
+        "<dt>"
+        f'<a name="post-{number}"></a>'
+        f"{number} ：Name{number} ◆trip{number} ：2024/01/02(火) 03:04:05 ID:uid{number}"
+        f"<dd> 　AA{number}&nbsp;&amp;<br>\tline "
+        for number in range(1, post_count + 1)
+    )
+    html = f"<html><title>Test archive</title><dl>{post_markup}</dl></html>"
+
+    page = ShitarabaAdapter().parse(_context(_THREAD_URL, html), "thread")
+
+    assert ShitarabaAdapter.revision == "3"
+    assert page.status == "succeeded"
+    assert len(page.posts) == post_count
+    first, last = page.posts[0], page.posts[-1]
+    assert (first.original_number, first.name, first.trip, first.datetime_raw, first.uid) == (
+        1,
+        "Name1",
+        "◆trip1",
+        "2024/01/02(火) 03:04:05",
+        "uid1",
+    )
+    assert (last.original_number, last.name, last.trip, last.datetime_raw, last.uid) == (
+        post_count,
+        f"Name{post_count}",
+        f"◆trip{post_count}",
+        "2024/01/02(火) 03:04:05",
+        f"uid{post_count}",
+    )
+    assert first.body == " 　AA1\u00a0&\n\tline "
+    assert last.body == f" 　AA{post_count}\u00a0&\n\tline "
+    assert all(not post.body_missing for post in page.posts)
+
+
 def test_thread_page_without_post_boundaries_is_not_an_empty_success() -> None:
     page = ShitarabaAdapter().parse(
         _context(_THREAD_URL, "<html><title>Test thread</title><p>unrecognized</p></html>"),

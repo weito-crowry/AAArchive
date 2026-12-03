@@ -66,7 +66,7 @@ def board_identity_from_url(url: str) -> tuple[str, str] | None:
 
 class ShitarabaAdapter:
     adapter_id = "shitaraba"
-    revision = "2"
+    revision = "3"
     page_kinds: tuple[PageKind, ...] = ("board_index", "thread")
 
     def recognizes(self, url: str) -> bool:
@@ -131,6 +131,7 @@ class ShitarabaAdapter:
         identity_url = context.final_url or context.requested_url
         identity = None if identity_url is None else thread_identity_from_url(identity_url)
         title = _thread_title(document_title(soup))
+        _normalize_omitted_post_end_tags(soup)
         diagnostics: list[Diagnostic] = []
         if identity is None:
             diagnostics.append(
@@ -241,6 +242,55 @@ class ShitarabaAdapter:
             posts=tuple(posts),
             diagnostics=tuple(diagnostics),
         )
+
+
+def _normalize_omitted_post_end_tags(soup: BeautifulSoup) -> None:
+    """Flatten only the verified nested dt/dd chain caused by omitted end tags."""
+    for definition_list in soup.find_all("dl"):
+        boundaries = definition_list.find_all(["dt", "dd"])
+        headers = [node for node in boundaries if node.name == "dt"]
+        bodies = [node for node in boundaries if node.name == "dd"]
+        if not headers or len(headers) != len(bodies):
+            continue
+
+        pairs = tuple(zip(headers, bodies, strict=True))
+        valid_pairs = True
+        for header, body in pairs:
+            direct_bodies = tuple(
+                child for child in header.children if isinstance(child, Tag) and child.name == "dd"
+            )
+            if len(direct_bodies) != 1 or direct_bodies[0] is not body:
+                valid_pairs = False
+                break
+        if not valid_pairs:
+            continue
+
+        valid_chain = True
+        for index, (_, body) in enumerate(pairs):
+            nested_headers = tuple(
+                child for child in body.children if isinstance(child, Tag) and child.name == "dt"
+            )
+            if index == len(pairs) - 1:
+                if nested_headers:
+                    valid_chain = False
+                    break
+            elif len(nested_headers) != 1 or nested_headers[0] is not headers[index + 1]:
+                valid_chain = False
+                break
+        if not valid_chain:
+            continue
+
+        expected_boundaries = tuple(node for pair in pairs for node in pair)
+        if len(boundaries) != len(expected_boundaries) or any(
+            actual is not expected
+            for actual, expected in zip(boundaries, expected_boundaries, strict=True)
+        ):
+            continue
+
+        for node in reversed(boundaries):
+            node.extract()
+        for node in boundaries:
+            definition_list.append(node)
 
 
 def _board_entry_title(anchor: Tag, row: Tag | None, display_text: str) -> str | None:
