@@ -97,11 +97,12 @@ I3は[ChatGPT主導探索・照合設計（DRAFT）](docs/i3-agent-discovery-des
 
 - schema v3は候補URL・根拠・調査状態、`MatchRun`、投稿ごとの`MatchCandidate`、revision付き`MatchDecision`を保存する。既存v1/v2からの移行は明示操作で行い、I1 fetch/raw artifactとI2 parse/observationを保持する。
 - `DiscoveryService`は保存済みboard/thread/post observationとlisted postを、件数・offset付きで検索する。title、board、thread key、レス番号、trip、uid、原作日時、本文文字列をフィルタに使い、検索結果はparse IDと永続観測IDの参照を返す。本文サンプルは短く、原文のAA空白は保持する。
-- `match_article`は1記事と複数thread parseを決定的に比較する。完全一致とNFC/改行のみの限定正規化を別証拠で記録し、空/欠落/削除、短文、メタ矛盾、曖昧・不一致を区別する。弱い証拠だけでは`matched`にしない。同じthread/postの再観測を別候補へ重複させず、partial parseも利用する。ChatGPT/人間の採用・棄却・保留は機械判定と分離して追記し、以前の判断を上書きしない。`match_get`は各根拠のparse IDとページoffsetを返すため、必要な原文は`parsed_get`で該当位置だけ取得できる。
-- MCPツールは`describe`、`project_list/create/status`、`source_add/list`、`acquire_parse`、`parsed_list/get`、`search_threads/posts`、`candidate_add/list`、`match_article/get/decide`、`discovery_status`。CLIの既存取得・解析操作と同じI1/I2サービスを使い、探索・照合処理は独立したDiscoveryServiceに置く。
+- `match_article`は1記事と最大20件のthread parseを決定的に比較する。候補索引は元番号、本文完全一致・NFC/改行一致、日時+trip、日時+uidの和集合を使い、候補group内の全観測を従来どおり比較する。完全一致と限定正規化を別証拠で記録し、空/欠落/削除、短文、メタ矛盾、曖昧・不一致を区別する。弱い証拠だけでは`matched`にしない。同じthread/postの再観測を別候補へ重複させず、partial parseも利用する。ChatGPT/人間の採用・棄却・保留は機械判定と分離して追記し、以前の判断を上書きしない。`match_get`は各根拠のparse IDとページoffsetを返すため、必要な原文は`parsed_get`で該当位置だけ取得できる。
+- `match_articles`は明示された記事parse IDを最大10件、thread parse候補poolを最大50件受け取り、本文を読まず各parse内の全投稿日時から範囲を作る。`YYYY/MM/DD(曜日) HH:MM:SS`だけを厳密に解釈し、曜日と実日付も照合する。記事側日時の欠落・未対応形式は`article_datetime_missing`/`article_datetime_unparseable`等の理由で`held`にする。thread側の欠落・未対応日時は`thread_datetime_missing_conservative_include`/`thread_datetime_unparseable_conservative_include`等を個別に示し、候補から除外しない。完全な日時範囲が重なるparseを選び、20件を超える場合や候補なしも理由付き`held`として返す。記事ごとに既存`match_article`を順次呼び出し、成功runは個別に保存・再利用する。失敗した記事があっても後続記事を処理する。自動取得、採用、分類は行わない。
+- MCPツールは`describe`、`project_list/create/status`、`source_add/list`、`acquire_parse`、`parsed_list/get`、`search_threads/posts`、`candidate_add/list`、`match_article/articles/get/decide`、`discovery_status`。CLIの既存取得・解析操作と同じI1/I2サービスを使い、探索・照合処理は独立したDiscoveryServiceに置く。
 - MCPのworkspaceは`AAARCHIVE_WORKSPACE_ROOTS`で明示したroot本体と直下workspaceから登録する。rootを既存I2 workspace自身に指定する方法と、親rootにworkspaceを置く方法を使える。呼出側は返されたproject IDだけを渡し、任意path読取りやコマンド実行はできない。
 - `acquire_parse`は明示したHTTP(S) URLを順次最大2件取得し、I1のcache・retry・サイズ/redirect制限を使う。MCP経路ではloopback/private/link-local等の宛先とredirect先を拒否する。HTTP失敗、partial parse、unsupported parseを個別に返す。
-- 応答は60 KiB以下。検索ページは最大50件、候補一覧は最大10件、照合ページは最大20件。本文は既定で省略し、`parsed_get`で1投稿ずつ明示取得する。本文chunkは要求最大12,000文字（既定4,000文字）で、offset・次offset・全長・省略状態を返す。
+- 応答は60 KiB以下。検索ページは最大50件、候補一覧は最大10件、照合ページは最大20件。`match_articles`の上限は記事parse 10件、候補pool 50件、記事ごとの照合候補20件。本文は既定で省略し、`parsed_get`で1投稿ずつ明示取得する。本文chunkは要求最大12,000文字（既定4,000文字）で、offset・次offset・全長・省略状態を返す。
 
 ### ローカル起動とプロトコル確認
 

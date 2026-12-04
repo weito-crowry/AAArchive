@@ -139,10 +139,18 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 "candidate_add",
                 "candidate_list",
                 "match_article",
+                "match_articles",
                 "match_get",
                 "match_decide",
                 "discovery_status",
             } <= tool_names
+            described = _decode(await client.call_tool("describe", {}))
+            assert described["match_articles_limits"] == {
+                "article_parse_ids_max": 10,
+                "thread_parse_ids_max": 50,
+                "selected_thread_parse_ids_max": 20,
+                "date_format": "YYYY/MM/DD(weekday) HH:MM:SS",
+            }
 
             listed = _decode(await client.call_tool("project_list", {"limit": 20}))
             assert listed["total"] == 1
@@ -285,6 +293,20 @@ async def _exercise_mcp(tmp_path: Path) -> None:
             )
             assert matched["summary"]["matched"] == 1
             assert matched["summary"]["unmatched"] == 1
+            bulk = _decode(
+                await client.call_tool(
+                    "match_articles",
+                    {
+                        "project_id": project_id,
+                        "article_parse_ids": [article_parse_id],
+                        "thread_parse_ids": [thread_parse_id],
+                    },
+                )
+            )
+            assert bulk["items"][0]["status"] == "run_available"
+            assert bulk["items"][0]["run_reused"] is True
+            assert bulk["items"][0]["summary"]["matched"] == 1
+            assert bulk["items"][0]["selected_candidate_parse_ids"] == [thread_parse_id]
             match_page = _decode(
                 await client.call_tool(
                     "match_get",

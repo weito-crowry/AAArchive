@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import cast
 
 from aaarchive.database import connect_database, ensure_supported_schema
+from aaarchive.discovery.bulk_matching import ParseDateObservations
 from aaarchive.discovery.identity import normalize_candidate_url
 from aaarchive.discovery.models import (
     CandidateEvidenceRecord,
@@ -324,6 +325,83 @@ class DiscoveryRepository:
             )
             original_posts = self._load_original_posts(connection, candidate_parse_ids)
         return MatchContext(article, listed_posts, thread_parses, original_posts)
+
+    def match_date_observations(
+        self,
+        article_parse_ids: tuple[int, ...],
+        thread_parse_ids: tuple[int, ...],
+    ) -> tuple[tuple[ParseDateObservations, ...], tuple[ParseDateObservations, ...]]:
+        """本文を読まず、明示されたparseの日時原表記と状態だけを取得する。"""
+        all_ids = tuple(dict.fromkeys((*article_parse_ids, *thread_parse_ids)))
+        parse_by_id: dict[int, ParseFingerprint] = {}
+        article_dates: dict[int, list[str | None]] = {
+            parse_id: [] for parse_id in article_parse_ids
+        }
+        thread_dates: dict[int, list[str | None]] = {parse_id: [] for parse_id in thread_parse_ids}
+        if all_ids:
+            placeholders = ",".join("?" for _ in all_ids)
+            with connect_database(self.workspace.db_path) as connection:
+                ensure_supported_schema(connection)
+                parse_rows = connection.execute(
+                    f"""SELECT p.id, p.page_kind, p.status, p.input_fingerprint
+                        FROM parse_records AS p
+                        JOIN fetch_records AS f ON f.id = p.fetch_id
+                        WHERE f.project_id = ? AND p.id IN ({placeholders})""",
+                    (self.workspace.project.id, *all_ids),
+                ).fetchall()
+                parse_by_id = {
+                    int(row["id"]): ParseFingerprint(
+                        int(row["id"]),
+                        str(row["page_kind"]),
+                        str(row["status"]),
+                        str(row["input_fingerprint"]),
+                    )
+                    for row in parse_rows
+                }
+                if article_parse_ids:
+                    article_placeholders = ",".join("?" for _ in article_parse_ids)
+                    rows = connection.execute(
+                        f"""SELECT lp.parse_id, lp.datetime_raw
+                            FROM listed_posts AS lp
+                            JOIN parse_records AS p ON p.id = lp.parse_id
+                            JOIN fetch_records AS f ON f.id = p.fetch_id
+                            WHERE f.project_id = ? AND lp.parse_id IN ({article_placeholders})
+                            ORDER BY lp.parse_id, lp.ordinal""",
+                        (self.workspace.project.id, *article_parse_ids),
+                    ).fetchall()
+                    for row in rows:
+                        article_dates[int(row["parse_id"])].append(
+                            _optional_string(row["datetime_raw"])
+                        )
+                if thread_parse_ids:
+                    thread_placeholders = ",".join("?" for _ in thread_parse_ids)
+                    rows = connection.execute(
+                        f"""SELECT po.parse_id, po.datetime_raw
+                            FROM post_observations AS po
+                            JOIN parse_records AS p ON p.id = po.parse_id
+                            JOIN fetch_records AS f ON f.id = p.fetch_id
+                            WHERE f.project_id = ? AND po.parse_id IN ({thread_placeholders})
+                            ORDER BY po.parse_id, po.ordinal""",
+                        (self.workspace.project.id, *thread_parse_ids),
+                    ).fetchall()
+                    for row in rows:
+                        thread_dates[int(row["parse_id"])].append(
+                            _optional_string(row["datetime_raw"])
+                        )
+
+        article_inputs = tuple(
+            ParseDateObservations(
+                parse_id, parse_by_id.get(parse_id), tuple(article_dates[parse_id])
+            )
+            for parse_id in article_parse_ids
+        )
+        thread_inputs = tuple(
+            ParseDateObservations(
+                parse_id, parse_by_id.get(parse_id), tuple(thread_dates[parse_id])
+            )
+            for parse_id in thread_parse_ids
+        )
+        return article_inputs, thread_inputs
 
     def save_match_run(
         self,

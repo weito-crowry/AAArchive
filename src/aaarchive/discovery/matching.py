@@ -1,6 +1,7 @@
 """決定的な投稿照合と、機械候補の証拠構築。"""
 
 import unicodedata
+from dataclasses import dataclass
 
 from aaarchive.discovery.models import (
     ListedPostInput,
@@ -12,6 +13,12 @@ MATCH_RULES_REVISION = "i3-match-3"
 _MIN_INFORMATIVE_BODY_CHARS = 24
 
 
+@dataclass(frozen=True, slots=True)
+class _BodyFacts:
+    normalized: str | None
+    informative: bool
+
+
 def match_posts(
     listed_posts: tuple[ListedPostInput, ...],
     original_posts: tuple[OriginalPostInput, ...],
@@ -20,17 +27,68 @@ def match_posts(
     grouped: dict[tuple[object, ...], list[OriginalPostInput]] = {}
     for original in original_posts:
         grouped.setdefault(_post_group_key(original), []).append(original)
+    ordered_groups = tuple(grouped.items())
+    group_positions = {key: index for index, (key, _) in enumerate(ordered_groups)}
+    number_index: dict[int, set[int]] = {}
+    body_index: dict[str, set[int]] = {}
+    datetime_trip_index: dict[tuple[str, str], set[int]] = {}
+    datetime_uid_index: dict[tuple[str, str], set[int]] = {}
+    original_body_facts: dict[int, _BodyFacts] = {}
+
+    for original in original_posts:
+        group_position = group_positions[_post_group_key(original)]
+        original_body_facts[id(original)] = _body_facts(original.body, original.body_state)
+        if original.number is not None:
+            number_index.setdefault(original.number, set()).add(group_position)
+        if _body_available(original.body, original.body_state):
+            body_index.setdefault(original.body, set()).add(group_position)
+            normalized = original_body_facts[id(original)].normalized
+            if normalized is not None:
+                body_index.setdefault(normalized, set()).add(group_position)
+        if original.datetime_raw:
+            if original.trip:
+                datetime_trip_index.setdefault((original.datetime_raw, original.trip), set()).add(
+                    group_position
+                )
+            if original.uid:
+                datetime_uid_index.setdefault((original.datetime_raw, original.uid), set()).add(
+                    group_position
+                )
 
     outputs: list[MatchCandidateInput] = []
     counts = {"matched": 0, "ambiguous": 0, "unmatched": 0, "conflict": 0}
     candidate_group_total = 0
     for listed in listed_posts:
+        listed_facts = _body_facts(listed.body, listed.body_state)
+        candidate_positions: set[int] = set()
+        if listed.number is not None:
+            candidate_positions.update(number_index.get(listed.number, ()))
+        if _body_available(listed.body, listed.body_state):
+            candidate_positions.update(body_index.get(listed.body, ()))
+            if listed_facts.normalized is not None:
+                candidate_positions.update(body_index.get(listed_facts.normalized, ()))
+        if listed.datetime_raw:
+            if listed.trip:
+                candidate_positions.update(
+                    datetime_trip_index.get((listed.datetime_raw, listed.trip), ())
+                )
+            if listed.uid:
+                candidate_positions.update(
+                    datetime_uid_index.get((listed.datetime_raw, listed.uid), ())
+                )
         matches: list[
             tuple[tuple[object, ...], list[OriginalPostInput], list[dict[str, object]]]
         ] = []
-        for key, observations in grouped.items():
+        for group_position in sorted(candidate_positions):
+            key, observations = ordered_groups[group_position]
             evidence_by_observation = [
-                _compare(listed, observation) for observation in observations
+                _compare(
+                    listed,
+                    observation,
+                    listed_facts,
+                    original_body_facts[id(observation)],
+                )
+                for observation in observations
             ]
             if any(_has_evidence(evidence) for evidence in evidence_by_observation):
                 matches.append((key, observations, evidence_by_observation))
@@ -132,24 +190,27 @@ def _post_group_key(post: OriginalPostInput) -> tuple[object, ...]:
     return (*thread, *identity)
 
 
-def _compare(listed: ListedPostInput, original: OriginalPostInput) -> dict[str, object]:
+def _compare(
+    listed: ListedPostInput,
+    original: OriginalPostInput,
+    listed_body_facts: _BodyFacts | None = None,
+    original_body_facts: _BodyFacts | None = None,
+) -> dict[str, object]:
     number_match = listed.number is not None and listed.number == original.number
     trip_match = _same_nonempty(listed.trip, original.trip)
     uid_match = _same_nonempty(listed.uid, original.uid)
     datetime_match = _same_nonempty(listed.datetime_raw, original.datetime_raw)
-    body_available = (
-        listed.body_state not in {"empty", "missing", "deleted"}
-        and original.body_state not in {"empty", "missing", "deleted"}
-        and listed.body != ""
-        and original.body != ""
+    body_available = _body_available(listed.body, listed.body_state) and _body_available(
+        original.body, original.body_state
     )
+    listed_body_facts = listed_body_facts or _body_facts(listed.body, listed.body_state)
+    original_body_facts = original_body_facts or _body_facts(original.body, original.body_state)
     body_exact = body_available and listed.body == original.body
     body_normalized = (
         body_available
         and not body_exact
-        and _normalize_body(listed.body) == _normalize_body(original.body)
+        and listed_body_facts.normalized == original_body_facts.normalized
     )
-    informative_chars = sum(not character.isspace() for character in listed.body)
     conflicts: list[str] = []
     if (
         listed.number is not None
@@ -177,7 +238,7 @@ def _compare(listed: ListedPostInput, original: OriginalPostInput) -> dict[str, 
         "datetime_match": datetime_match,
         "body_exact": body_exact,
         "body_normalized": body_normalized,
-        "body_informative": informative_chars >= _MIN_INFORMATIVE_BODY_CHARS,
+        "body_informative": listed_body_facts.informative,
         "listed_body_state": listed.body_state,
         "original_body_state": original.body_state,
         "conflicts": conflicts,
@@ -237,6 +298,16 @@ def _observation_rank(
 
 def _normalize_body(body: str) -> str:
     return unicodedata.normalize("NFC", body.replace("\r\n", "\n").replace("\r", "\n"))
+
+
+def _body_available(body: str, body_state: str) -> bool:
+    return body_state not in {"empty", "missing", "deleted"} and body != ""
+
+
+def _body_facts(body: str, body_state: str) -> _BodyFacts:
+    normalized = _normalize_body(body) if _body_available(body, body_state) else None
+    informative_count = sum(not character.isspace() for character in body)
+    return _BodyFacts(normalized, informative_count >= _MIN_INFORMATIVE_BODY_CHARS)
 
 
 def _same_nonempty(left: str | None, right: str | None) -> bool:
