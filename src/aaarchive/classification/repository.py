@@ -451,6 +451,7 @@ class ClassificationRepository:
                            JOIN classification_listed_items AS li
                              ON li.id = c.classification_listed_item_id
                            WHERE c.classification_post_id = p.id
+                             AND c.candidate_role = 'selected'
                              AND li.resolution_status = 'linked') AS confirmed_listing_count
                    FROM post_classifications AS p
                    JOIN classification_runs AS r ON r.id = p.classification_run_id
@@ -490,6 +491,7 @@ class ClassificationRepository:
                            JOIN classification_listed_items AS li
                              ON li.id = c.classification_listed_item_id
                            WHERE c.classification_post_id = p.id
+                             AND c.candidate_role = 'selected'
                              AND li.resolution_status = 'linked') AS confirmed_listing_count
                    FROM post_classifications AS p
                    JOIN classification_runs AS r ON r.id = p.classification_run_id

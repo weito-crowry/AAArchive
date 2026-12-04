@@ -305,6 +305,22 @@ def _create_run(
     )
 
 
+def _make_candidate_202_an_alternative(
+    scenario: _Scenario, *, observation_id: int, parse_id: int
+) -> None:
+    with connect_database(scenario.workspace.db_path) as connection:
+        connection.execute(
+            """UPDATE match_candidates
+               SET post_observation_id = ?, mechanical_status = 'ambiguous', evidence_json = ?
+               WHERE id = 202""",
+            (
+                observation_id,
+                json.dumps(_evidence([observation_id], [parse_id]), sort_keys=True),
+            ),
+        )
+        connection.commit()
+
+
 def test_candidate_without_stable_post_id_is_held_with_references_preserved(
     tmp_path: Path,
 ) -> None:
@@ -540,6 +556,52 @@ def test_snapshot_separates_author_listing_work_and_preserves_duplicate_referenc
     assert {item.listed_post_id for item in detail.listings.items} == {101, 103}
     assert detail.observations.total == 2
     assert {item.post_observation_id for item in detail.observations.items} == {1, 2}
+
+
+def test_confirmed_listing_count_counts_selected_occurrences_not_alternatives(
+    tmp_path: Path,
+) -> None:
+    scenario = _scenario(tmp_path / "workspace")
+    _make_candidate_202_an_alternative(scenario, observation_id=2, parse_id=2)
+    service = ClassificationService(scenario.workspace)
+    identity = _create_identity(service)
+    run = _create_run(service, scenario, identity.id)
+
+    listed = next(item for item in service.list_posts(run.id, limit=50).items if item.post_id == 1)
+    detail = service.get_post(run.id, listed.id, listing_limit=10, observation_limit=10)
+
+    assert listed.listing_reference_count == 3
+    assert listed.confirmed_listing_count == 2
+    assert detail.post.listing_reference_count == listed.listing_reference_count
+    assert detail.post.confirmed_listing_count == listed.confirmed_listing_count
+    assert detail.listings.total == 3
+    assert [item.candidate_role for item in detail.listings.items] == [
+        "selected",
+        "alternative",
+        "selected",
+    ]
+
+
+def test_not_listed_post_with_only_linked_row_alternative_has_no_confirmed_listing(
+    tmp_path: Path,
+) -> None:
+    scenario = _scenario(tmp_path / "workspace")
+    _make_candidate_202_an_alternative(scenario, observation_id=11, parse_id=1)
+    service = ClassificationService(scenario.workspace)
+    identity = _create_identity(service)
+    run = _create_run(service, scenario, identity.id)
+
+    listed = next(item for item in service.list_posts(run.id, limit=50).items if item.post_id == 9)
+    detail = service.get_post(run.id, listed.id, listing_limit=10, observation_limit=10)
+
+    assert listed.listing_status == "not_listed"
+    assert listed.listing_reference_count == 1
+    assert listed.confirmed_listing_count == 0
+    assert detail.post.listing_reference_count == listed.listing_reference_count
+    assert detail.post.confirmed_listing_count == listed.confirmed_listing_count
+    assert detail.listings.total == 1
+    assert detail.listings.items[0].candidate_role == "alternative"
+    assert detail.listings.items[0].resolution_status == "linked"
 
 
 def test_incomplete_article_coverage_does_not_call_absent_posts_not_listed(
