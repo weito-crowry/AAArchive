@@ -1,4 +1,4 @@
-"""SQLite v3 schema、明示migration、処理単位の接続管理。"""
+"""SQLite schema、明示migration、処理単位の接続管理。"""
 
 import sqlite3
 from collections.abc import Iterator
@@ -8,7 +8,7 @@ from typing import Final
 
 from aaarchive.errors import UnsupportedSchemaError
 
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 BUSY_TIMEOUT_MS: Final = 5_000
 
 _SCHEMA_V1_STATEMENTS: Final[tuple[str, ...]] = (
@@ -322,6 +322,152 @@ _V3_TABLE_STATEMENTS: Final[tuple[str, ...]] = (
     )""",
 )
 
+_V4_TABLE_STATEMENTS: Final[tuple[str, ...]] = (
+    """CREATE TABLE author_identities (
+        id INTEGER PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        label TEXT NOT NULL CHECK (length(trim(label)) > 0),
+        configured_by TEXT NOT NULL CHECK (configured_by IN ('user', 'agent')),
+        evidence TEXT NOT NULL CHECK (length(trim(evidence)) > 0),
+        config_fingerprint TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (project_id, config_fingerprint)
+    )""",
+    """CREATE TABLE author_identity_aliases (
+        id INTEGER PRIMARY KEY,
+        author_identity_id INTEGER NOT NULL
+            REFERENCES author_identities(id) ON DELETE CASCADE,
+        ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+        kind TEXT NOT NULL CHECK (kind = 'trip'),
+        exact_value TEXT NOT NULL CHECK (length(exact_value) > 0),
+        valid_from TEXT,
+        valid_until TEXT,
+        provider TEXT,
+        board_key TEXT,
+        thread_key TEXT,
+        UNIQUE (author_identity_id, ordinal),
+        UNIQUE (author_identity_id, kind, exact_value)
+    )""",
+    """CREATE TABLE classification_runs (
+        id INTEGER PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        author_identity_id INTEGER NOT NULL REFERENCES author_identities(id),
+        input_fingerprint TEXT NOT NULL,
+        rules_version TEXT NOT NULL,
+        article_coverage TEXT NOT NULL CHECK (
+            article_coverage IN ('complete', 'partial', 'unknown')
+        ),
+        original_thread_parse_ids_json TEXT NOT NULL,
+        article_parse_ids_json TEXT NOT NULL,
+        selected_match_run_ids_json TEXT NOT NULL,
+        active_decisions_fingerprint TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('succeeded', 'partial')),
+        summary_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (project_id, input_fingerprint)
+    )""",
+    """CREATE TABLE classification_run_articles (
+        id INTEGER PRIMARY KEY,
+        classification_run_id INTEGER NOT NULL
+            REFERENCES classification_runs(id) ON DELETE CASCADE,
+        article_parse_id INTEGER NOT NULL REFERENCES parse_records(id),
+        match_run_id INTEGER NOT NULL REFERENCES match_runs(id),
+        match_run_fingerprint TEXT NOT NULL,
+        active_decisions_fingerprint TEXT NOT NULL,
+        UNIQUE (classification_run_id, article_parse_id),
+        UNIQUE (classification_run_id, match_run_id)
+    )""",
+    """CREATE TABLE post_classifications (
+        id INTEGER PRIMARY KEY,
+        classification_run_id INTEGER NOT NULL
+            REFERENCES classification_runs(id) ON DELETE CASCADE,
+        subject_key TEXT NOT NULL,
+        post_id INTEGER REFERENCES posts(id),
+        selected_observation_id INTEGER REFERENCES post_observations(id),
+        actor_status TEXT NOT NULL CHECK (
+            actor_status IN ('target_author', 'other_author', 'unknown')
+        ),
+        actor_origin TEXT NOT NULL CHECK (
+            actor_origin IN ('deterministic', 'model', 'human', 'default')
+        ),
+        actor_reason TEXT NOT NULL,
+        listing_status TEXT NOT NULL CHECK (
+            listing_status IN ('listed', 'not_listed', 'unknown')
+        ),
+        listing_origin TEXT NOT NULL CHECK (
+            listing_origin IN ('deterministic', 'model', 'human', 'default')
+        ),
+        listing_reason TEXT NOT NULL,
+        work_belonging TEXT NOT NULL CHECK (
+            work_belonging IN ('target', 'other_work', 'unrelated', 'unknown')
+        ),
+        work_origin TEXT NOT NULL CHECK (
+            work_origin IN ('deterministic', 'model', 'human', 'default')
+        ),
+        work_reason TEXT NOT NULL,
+        post_kind TEXT NOT NULL CHECK (
+            post_kind IN (
+                'main', 'title', 'bonus', 'correction', 'setting', 'notice', 'chat', 'reader',
+                'unknown'
+            )
+        ),
+        post_kind_origin TEXT NOT NULL CHECK (
+            post_kind_origin IN ('deterministic', 'model', 'human', 'default')
+        ),
+        kind_reason TEXT NOT NULL,
+        acceptance TEXT NOT NULL CHECK (acceptance IN ('included', 'excluded', 'pending')),
+        acceptance_origin TEXT NOT NULL CHECK (
+            acceptance_origin IN ('deterministic', 'model', 'human', 'default')
+        ),
+        acceptance_reason TEXT NOT NULL,
+        hold_reason TEXT,
+        evidence_json TEXT NOT NULL,
+        UNIQUE (classification_run_id, subject_key)
+    )""",
+    """CREATE TABLE classification_post_observations (
+        classification_post_id INTEGER NOT NULL
+            REFERENCES post_classifications(id) ON DELETE CASCADE,
+        post_observation_id INTEGER NOT NULL REFERENCES post_observations(id),
+        role TEXT NOT NULL CHECK (role IN ('selected', 'alternate', 'conflicting')),
+        selection_reason TEXT NOT NULL,
+        PRIMARY KEY (classification_post_id, post_observation_id)
+    )""",
+    """CREATE TABLE classification_listed_items (
+        id INTEGER PRIMARY KEY,
+        classification_run_id INTEGER NOT NULL
+            REFERENCES classification_runs(id) ON DELETE CASCADE,
+        article_parse_id INTEGER NOT NULL REFERENCES parse_records(id),
+        listed_post_id INTEGER NOT NULL REFERENCES listed_posts(id),
+        listed_ordinal INTEGER NOT NULL CHECK (listed_ordinal > 0),
+        match_run_id INTEGER NOT NULL REFERENCES match_runs(id),
+        match_candidate_id INTEGER REFERENCES match_candidates(id),
+        classification_post_id INTEGER REFERENCES post_classifications(id),
+        original_post_id INTEGER REFERENCES posts(id),
+        original_post_observation_id INTEGER REFERENCES post_observations(id),
+        resolution_status TEXT NOT NULL CHECK (resolution_status IN ('linked', 'held')),
+        reason_code TEXT NOT NULL,
+        candidate_ids_json TEXT NOT NULL,
+        evidence_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (classification_run_id, listed_post_id)
+    )""",
+    """CREATE TABLE classification_listed_candidates (
+        classification_listed_item_id INTEGER NOT NULL
+            REFERENCES classification_listed_items(id) ON DELETE CASCADE,
+        match_candidate_id INTEGER NOT NULL REFERENCES match_candidates(id),
+        classification_post_id INTEGER REFERENCES post_classifications(id),
+        original_post_id INTEGER REFERENCES posts(id),
+        original_post_observation_id INTEGER REFERENCES post_observations(id),
+        mechanical_status TEXT NOT NULL CHECK (
+            mechanical_status IN ('matched', 'ambiguous', 'unmatched', 'conflict')
+        ),
+        candidate_role TEXT NOT NULL CHECK (candidate_role IN ('selected', 'alternative')),
+        active_decision TEXT CHECK (active_decision IN ('adopt', 'reject', 'hold')),
+        evidence_conflict INTEGER NOT NULL CHECK (evidence_conflict IN (0, 1)),
+        PRIMARY KEY (classification_listed_item_id, match_candidate_id)
+    )""",
+)
+
 _V1_REQUIRED_COLUMNS: Final[dict[str, frozenset[str]]] = {
     "projects": frozenset({"id", "name", "created_at"}),
     "source_seeds": frozenset({"id", "project_id", "url", "kind", "created_at"}),
@@ -527,6 +673,122 @@ _V3_REQUIRED_COLUMNS: Final[dict[str, frozenset[str]]] = {
     ),
 }
 _V3_TABLE_NAMES: Final[frozenset[str]] = frozenset(_V3_REQUIRED_COLUMNS)
+_V4_REQUIRED_COLUMNS: Final[dict[str, frozenset[str]]] = {
+    "author_identities": frozenset(
+        {
+            "id",
+            "project_id",
+            "label",
+            "configured_by",
+            "evidence",
+            "config_fingerprint",
+            "created_at",
+        }
+    ),
+    "author_identity_aliases": frozenset(
+        {
+            "id",
+            "author_identity_id",
+            "ordinal",
+            "kind",
+            "exact_value",
+            "valid_from",
+            "valid_until",
+            "provider",
+            "board_key",
+            "thread_key",
+        }
+    ),
+    "classification_runs": frozenset(
+        {
+            "id",
+            "project_id",
+            "author_identity_id",
+            "input_fingerprint",
+            "rules_version",
+            "article_coverage",
+            "original_thread_parse_ids_json",
+            "article_parse_ids_json",
+            "selected_match_run_ids_json",
+            "active_decisions_fingerprint",
+            "status",
+            "summary_json",
+            "created_at",
+        }
+    ),
+    "classification_run_articles": frozenset(
+        {
+            "id",
+            "classification_run_id",
+            "article_parse_id",
+            "match_run_id",
+            "match_run_fingerprint",
+            "active_decisions_fingerprint",
+        }
+    ),
+    "post_classifications": frozenset(
+        {
+            "id",
+            "classification_run_id",
+            "subject_key",
+            "post_id",
+            "selected_observation_id",
+            "actor_status",
+            "actor_origin",
+            "actor_reason",
+            "listing_status",
+            "listing_origin",
+            "listing_reason",
+            "work_belonging",
+            "work_origin",
+            "work_reason",
+            "post_kind",
+            "post_kind_origin",
+            "kind_reason",
+            "acceptance",
+            "acceptance_origin",
+            "acceptance_reason",
+            "hold_reason",
+            "evidence_json",
+        }
+    ),
+    "classification_post_observations": frozenset(
+        {"classification_post_id", "post_observation_id", "role", "selection_reason"}
+    ),
+    "classification_listed_items": frozenset(
+        {
+            "id",
+            "classification_run_id",
+            "article_parse_id",
+            "listed_post_id",
+            "listed_ordinal",
+            "match_run_id",
+            "match_candidate_id",
+            "classification_post_id",
+            "original_post_id",
+            "original_post_observation_id",
+            "resolution_status",
+            "reason_code",
+            "candidate_ids_json",
+            "evidence_json",
+            "created_at",
+        }
+    ),
+    "classification_listed_candidates": frozenset(
+        {
+            "classification_listed_item_id",
+            "match_candidate_id",
+            "classification_post_id",
+            "original_post_id",
+            "original_post_observation_id",
+            "mechanical_status",
+            "candidate_role",
+            "active_decision",
+            "evidence_conflict",
+        }
+    ),
+}
+_V4_TABLE_NAMES: Final[frozenset[str]] = frozenset(_V4_REQUIRED_COLUMNS)
 
 
 @contextmanager
@@ -545,13 +807,14 @@ def connect_database(path: Path) -> Iterator[sqlite3.Connection]:
 def create_schema(
     connection: sqlite3.Connection, project_id: str, name: str, created_at: str
 ) -> None:
-    """空のversion 0 databaseをv3と作品1件で初期化する。"""
+    """空のversion 0 databaseをv4と作品1件で初期化する。"""
     try:
         connection.execute("BEGIN IMMEDIATE")
         for statement in _SCHEMA_V1_STATEMENTS:
             connection.execute(statement)
         _create_v2_tables(connection)
         _create_v3_tables(connection)
+        _create_v4_tables(connection)
         connection.execute(
             "INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)",
             (project_id, name, created_at),
@@ -564,29 +827,39 @@ def create_schema(
 
 
 def migrate_schema(connection: sqlite3.Connection) -> bool:
-    """既知のv1/v2をv3へ一transactionで明示移行し、v3はそのまま返す。"""
+    """既知のv1/v2/v3をv4へ一transactionで明示移行する。"""
     version_row = connection.execute("PRAGMA user_version").fetchone()
     version = int(version_row[0]) if version_row is not None else 0
     if version == SCHEMA_VERSION:
         ensure_supported_schema(connection)
         return False
-    if version not in {1, 2}:
+    if version not in {1, 2, 3}:
         raise UnsupportedSchemaError(
-            f"unsupported workspace schema version {version}; expected 1, 2, or {SCHEMA_VERSION}"
+            f"unsupported workspace schema version {version}; expected 1, 2, 3, or {SCHEMA_VERSION}"
         )
     try:
         connection.execute("BEGIN IMMEDIATE")
         if version == 1:
             _validate_schema(connection, _V1_TABLE_NAMES, _V1_REQUIRED_COLUMNS, "v1")
             _create_v2_tables(connection)
-        else:
+        elif version == 2:
             _validate_schema(
                 connection,
                 _V1_TABLE_NAMES | _V2_TABLE_NAMES,
                 _V1_REQUIRED_COLUMNS | _V2_REQUIRED_COLUMNS,
                 "v2",
             )
-        _create_v3_tables(connection)
+            _create_v3_tables(connection)
+        else:
+            _validate_schema(
+                connection,
+                _V1_TABLE_NAMES | _V2_TABLE_NAMES | _V3_TABLE_NAMES,
+                _V1_REQUIRED_COLUMNS | _V2_REQUIRED_COLUMNS | _V3_REQUIRED_COLUMNS,
+                "v3",
+            )
+        if version == 1:
+            _create_v3_tables(connection)
+        _create_v4_tables(connection)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.commit()
     except Exception:
@@ -605,9 +878,9 @@ def ensure_supported_schema(connection: sqlite3.Connection) -> None:
         )
     _validate_schema(
         connection,
-        _V1_TABLE_NAMES | _V2_TABLE_NAMES | _V3_TABLE_NAMES,
-        _V1_REQUIRED_COLUMNS | _V2_REQUIRED_COLUMNS | _V3_REQUIRED_COLUMNS,
-        "v3",
+        _V1_TABLE_NAMES | _V2_TABLE_NAMES | _V3_TABLE_NAMES | _V4_TABLE_NAMES,
+        _V1_REQUIRED_COLUMNS | _V2_REQUIRED_COLUMNS | _V3_REQUIRED_COLUMNS | _V4_REQUIRED_COLUMNS,
+        "v4",
     )
 
 
@@ -640,6 +913,39 @@ def _create_v3_tables(connection: sqlite3.Connection) -> None:
     connection.execute(
         "CREATE INDEX idx_match_decisions_candidate "
         "ON match_decisions(match_candidate_id, revision DESC)"
+    )
+
+
+def _create_v4_tables(connection: sqlite3.Connection) -> None:
+    for statement in _V4_TABLE_STATEMENTS:
+        connection.execute(statement)
+    connection.execute(
+        "CREATE INDEX idx_author_identities_project ON author_identities(project_id, id)"
+    )
+    connection.execute(
+        "CREATE INDEX idx_classification_runs_project ON classification_runs(project_id, id DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX idx_classification_runs_author "
+        "ON classification_runs(author_identity_id, id DESC)"
+    )
+    connection.execute(
+        "CREATE INDEX idx_post_classifications_run_filters "
+        "ON post_classifications("
+        "classification_run_id, actor_status, listing_status, work_belonging, "
+        "post_kind, acceptance, id)"
+    )
+    connection.execute(
+        "CREATE INDEX idx_classification_listed_items_post "
+        "ON classification_listed_items(classification_post_id, classification_run_id, id)"
+    )
+    connection.execute(
+        "CREATE INDEX idx_classification_listed_items_article "
+        "ON classification_listed_items(classification_run_id, article_parse_id, listed_ordinal)"
+    )
+    connection.execute(
+        "CREATE INDEX idx_classification_listed_candidates_candidate "
+        "ON classification_listed_candidates(match_candidate_id)"
     )
 
 

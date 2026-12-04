@@ -1,6 +1,6 @@
 # データモデル・入出力仕様
 
-状態: DRAFT / 論理モデル初版。物理DDL、型名、索引、CLI wire formatは対象実装前に確定する。
+状態: DRAFT / 論理モデル初版。I4-Aで使うschema v4の物理実装は存在するが、この文書は他の未実装領域を含む論理モデルであり、全体の承認状態を表さない。
 
 ## 1. 正本と派生情報
 
@@ -9,7 +9,7 @@
 | 取得時のレスポンス | 原本バイトファイル＋取得記録 | 再取得は別の取得記録、同一内容は共有可 |
 | 原作の投稿 | 原本参照つき解析レコード | 原本から再解析、解析版を識別 |
 | まとめの掲載情報 | 取得したまとめ記事＋解析レコード | 原作の代替正本ではない |
-| 照合・作者識別 | 証拠つき判定記録 | 新証拠で候補更新、採用判断を保存 |
+| 照合・作者識別 | I3判断とI4-A snapshot | 新証拠で候補更新。I4-AはI3判断を変更しない |
 | 作品所属・話構成・手動修正 | SQLiteの整理・編集記録 | 自動候補と手動修正を分離 |
 | 全文検索、fingerprint、モデルcache | 派生索引・cache | 再構築可能 |
 | JSON/HTML等 | 確定した入力集合からの出力 | 再生成可能 |
@@ -47,8 +47,11 @@ workspace/
 | ListedPost | article_id、parse_id、掲載順、元レス番号等（nullable）、本文、原作リンク候補 |
 | DiscoveryCandidate | project_id、URL/board/thread候補、探索証拠、状態 |
 | MatchCandidate | listed_post_id、post_observation_id、照合根拠、評価、状態 |
-| AuthorIdentity | project_id、作者識別子、名前/トリップ/期間等の証拠 |
-| PostDecision | project_id、post_id、作者判定、作品所属、種別、根拠、由来、revision |
+| AuthorIdentity / Alias | project_id、指定者と根拠、exact trip alias、将来拡張用の適用期間・scope列 |
+| ClassificationRun | 明示parse/run集合、作者identity、coverage、規則版、入力fingerprint、状態と集計 |
+| PostClassification | stable post IDまたは観測IDごとに分離したactor/listing/work/kind/acceptance、各由来・理由 |
+| ClassificationListedItem | article parse/掲載ordinal/listed ID/match run/candidateと、選択観測への逆参照 |
+| ClassificationObservation | 投稿を構成する全観測IDと代表/alternate/conflictingの役割・選択理由 |
 | Episode | project_id、安定ID、タイトル、作品内順序、元記事対応 |
 | EpisodePost | episode_id、post_id、掲載位置、役割、採否、決定根拠 |
 | CorrectionRelation | 訂正/補足投稿、対象投稿・話、関係種別、根拠、適用状態 |
@@ -57,6 +60,14 @@ workspace/
 | ExportRecord | 出力版、入力集合の識別、形式、件数、状態、出力先 |
 
 ParseRecordに紐づく観測値は同じレスの再取得・別URL取得で異なり得る。初期版では既存観測を上書きせず、利用対象を明示する。競合時の採用規則を解析器都合で固定しない。実装は必要なテーブルから追加する。
+
+### I4-A schema v4の分類snapshot
+
+I1 raw artifact、I2 parse observation、I3 match candidate/decisionは正本のまま保持する。schema v4では`author_identities`/`author_identity_aliases`、`classification_runs`/`classification_run_articles`、`post_classifications`、`classification_post_observations`、`classification_listed_items`、`classification_listed_candidates`を追加した。schema v3からの明示migrationは旧観測・判断を更新/削除しない。
+
+作者判定は指定されたexact trip aliasのみで行い、UIDだけでは作者を確定しない。stable post IDで複数観測をまとめ、記事ごとの掲載行は別々に保持する。観測間のtrip/本文等の矛盾、match evidence不整合、複数matched候補、判断との矛盾はunknown/heldとして根拠と参照を保存する。
+
+actor、listing、work membership、post kind、acceptanceは独立した状態・origin・reasonを持つ。掲載されたtarget author投稿は`work=target`の根拠付き暫定対応になるが、mainとは分類しない。未掲載作者投稿のwork/kind/acceptanceはunknown/unknown/pendingとする。article coverageがcompleteで、指定された全article parseがsucceededし、矛盾候補がない場合だけ`not_listed`を確定できる。partial parseが残る場合は抽出漏れを考慮しlistingをunknownにする。snapshotは既存I3の採用・棄却・保留判断を代替せず、同一fingerprintのrunを再利用する。
 
 ## 4. 識別・順序
 
@@ -73,7 +84,7 @@ ParseRecordに紐づく観測値は同じレスの再取得・別URL取得で異
 種別: main / title / bonus / correction / setting / notice / chat / reader / unknown。
 照合: matched / ambiguous / unmatched / conflict。
 採否: included / excluded / pending。採否は利用目的に応じる。例えば設定補足は作品資料として保持しつつ本編出力から外せる。
-由来: deterministic / model / human。根拠と規則版、作成日時を保持する。
+分類各軸の由来: deterministic / model / human / default。I4-Aではactor/listing/workはdeterministic、post kind/acceptanceはdefault。根拠と規則版、作成日時を保持する。
 処理: pending / running / succeeded / partial / failed / cancelled。中断したrunningは再開時に保存済み結果を確認し、未完了対象を再処理する。
 
 自動結果と手動修正は別々に保存し、有効値は対象revisionに対する手動修正を優先する。再解析で対象の同一性や内容が変化した場合は古い修正を黙って別投稿に適用しない。適用不能を報告する。

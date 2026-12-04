@@ -143,13 +143,48 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 "match_get",
                 "match_decide",
                 "discovery_status",
+                "author_identity_create",
+                "author_identity_list",
+                "classification_create",
+                "classification_run_get",
+                "classification_run_list",
+                "classification_posts",
+                "classification_post_get",
             } <= tool_names
+            assert len(tool_names) == 25
             described = _decode(await client.call_tool("describe", {}))
             assert described["match_articles_limits"] == {
                 "article_parse_ids_max": 10,
                 "thread_parse_ids_max": 50,
                 "selected_thread_parse_ids_max": 20,
                 "date_format": "YYYY/MM/DD(weekday) HH:MM:SS",
+            }
+            assert described["classification_limits"] == {
+                "trip_aliases_max": 20,
+                "thread_parse_ids_max": 50,
+                "article_parse_ids_max": 200,
+                "selected_match_run_ids_max": 200,
+                "page_max": 50,
+                "article_coverage_default": "unknown",
+                "rules_version": "i4a-author-classification-2",
+                "article_coverage_values": ["complete", "partial", "unknown"],
+                "actor_status_values": ["target_author", "other_author", "unknown"],
+                "listing_status_values": ["listed", "not_listed", "unknown"],
+                "work_belonging_values": ["target", "other_work", "unrelated", "unknown"],
+                "post_kind_values": [
+                    "main",
+                    "title",
+                    "bonus",
+                    "correction",
+                    "setting",
+                    "notice",
+                    "chat",
+                    "reader",
+                    "unknown",
+                ],
+                "acceptance_values": ["included", "excluded", "pending"],
+                "origin_values": ["deterministic", "model", "human", "default"],
+                "body_included": False,
             }
 
             listed = _decode(await client.call_tool("project_list", {"limit": 20}))
@@ -379,6 +414,86 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 )
             )
             assert decision["revision"] == 1
+
+            identity = _decode(
+                await client.call_tool(
+                    "author_identity_create",
+                    {
+                        "project_id": project_id,
+                        "label": "Fictional author",
+                        "trip_aliases": ["◆TripA"],
+                        "evidence": "User provided exact fixture alias",
+                        "configured_by": "user",
+                    },
+                )
+            )
+            identity_page = _decode(
+                await client.call_tool("author_identity_list", {"project_id": project_id})
+            )
+            assert identity_page["total"] == 1
+            assert identity_page["items"][0]["id"] == identity["id"]
+            classification = _decode(
+                await client.call_tool(
+                    "classification_create",
+                    {
+                        "project_id": project_id,
+                        "author_identity_id": identity["id"],
+                        "thread_parse_ids": [thread_parse_id],
+                        "article_parse_ids": [article_parse_id],
+                        "selected_match_run_ids": [matched["id"]],
+                        "article_coverage": "complete",
+                    },
+                )
+            )
+            assert classification["summary"]["target_author_count"] == 1
+            assert classification["summary"]["listed_original_post_count"] == 1
+            assert classification["summary"]["held_listing_count"] == 1
+            run_page = _decode(
+                await client.call_tool("classification_run_list", {"project_id": project_id})
+            )
+            assert run_page["total"] == 1
+            run_readback = _decode(
+                await client.call_tool(
+                    "classification_run_get",
+                    {
+                        "project_id": project_id,
+                        "classification_run_id": classification["id"],
+                    },
+                )
+            )
+            assert run_readback["input_fingerprint"] == classification["input_fingerprint"]
+            classified_posts = _decode(
+                await client.call_tool(
+                    "classification_posts",
+                    {
+                        "project_id": project_id,
+                        "classification_run_id": classification["id"],
+                        "actor_status": "target_author",
+                        "limit": 10,
+                    },
+                )
+            )
+            assert classified_posts["total"] == 1
+            classified_post = classified_posts["items"][0]
+            assert classified_post["listing_status"] == "listed"
+            assert classified_post["work_belonging"] == "target"
+            assert "body" not in classified_post
+            classified_detail = _decode(
+                await client.call_tool(
+                    "classification_post_get",
+                    {
+                        "project_id": project_id,
+                        "classification_run_id": classification["id"],
+                        "classification_post_id": classified_post["id"],
+                    },
+                )
+            )
+            assert classified_detail["observations"]["total"] == 1
+            assert classified_detail["listing_candidates"]["total"] == 1
+            assert "body" not in json.dumps(classified_detail, ensure_ascii=False)
+            assert (
+                len(json.dumps(classified_detail, ensure_ascii=False).encode("utf-8")) < 60 * 1024
+            )
 
             body_page = _decode(
                 await client.call_tool(

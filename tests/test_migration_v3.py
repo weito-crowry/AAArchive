@@ -128,7 +128,7 @@ def test_migrate_v2_preserves_i1_i2_rows_and_raw_hash(tmp_path: Path) -> None:
 
     workspace = Workspace.open(root)
     with connect_database(workspace.db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
         assert [
             tuple(row) for row in connection.execute("SELECT * FROM fetch_records ORDER BY id")
         ] == before_fetches
