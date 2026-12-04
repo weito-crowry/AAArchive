@@ -1,10 +1,11 @@
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from aaarchive.classification.rules import build_classification_plan
 from aaarchive.classification.service import ClassificationService
 from aaarchive.database import connect_database
 from aaarchive.errors import InputValidationError
@@ -301,6 +302,178 @@ def _create_run(
         article_parse_ids=scenario.article_parse_ids,
         selected_match_run_ids=scenario.match_run_ids,
         article_coverage=coverage,
+    )
+
+
+def test_candidate_without_stable_post_id_is_held_with_references_preserved(
+    tmp_path: Path,
+) -> None:
+    scenario = _scenario(tmp_path / "workspace")
+    with connect_database(scenario.workspace.db_path) as connection:
+        connection.execute("UPDATE post_observations SET post_id = NULL WHERE id = 1")
+        connection.commit()
+
+    service = ClassificationService(scenario.workspace)
+    identity = _create_identity(service)
+    run = _create_run(service, scenario, identity.id)
+
+    with connect_database(scenario.workspace.db_path) as connection:
+        item = connection.execute(
+            """SELECT resolution_status, reason_code FROM classification_listed_items
+               WHERE classification_run_id = ? AND listed_post_id = 101""",
+            (run.id,),
+        ).fetchone()
+        references = connection.execute(
+            """SELECT c.match_candidate_id, c.original_post_id,
+                          c.original_post_observation_id
+               FROM classification_listed_candidates AS c
+               JOIN classification_listed_items AS li
+                 ON li.id = c.classification_listed_item_id
+               WHERE li.classification_run_id = ? AND li.listed_post_id = 101
+               ORDER BY c.match_candidate_id""",
+            (run.id,),
+        ).fetchall()
+
+    assert tuple(item) == ("held", "stable_post_id_missing")
+    assert [tuple(row) for row in references] == [(201, None, 1), (202, 2, 3)]
+
+
+def test_active_hold_dominates_adopt_on_the_same_listed_row(tmp_path: Path) -> None:
+    scenario = _scenario(tmp_path / "workspace")
+    with connect_database(scenario.workspace.db_path) as connection:
+        connection.executemany(
+            """INSERT INTO match_decisions (
+                match_candidate_id, decision, actor, reason, revision, created_at
+            ) VALUES (?, ?, ?, ?, 1, ?)""",
+            (
+                (201, "adopt", "agent", "fictional adoption", _CREATED_AT),
+                (202, "hold", "human", "fictional hold", _CREATED_AT),
+            ),
+        )
+        connection.commit()
+
+    service = ClassificationService(scenario.workspace)
+    identity = _create_identity(service)
+    run = _create_run(service, scenario, identity.id)
+
+    with connect_database(scenario.workspace.db_path) as connection:
+        item = connection.execute(
+            """SELECT resolution_status, reason_code FROM classification_listed_items
+               WHERE classification_run_id = ? AND listed_post_id = 101""",
+            (run.id,),
+        ).fetchone()
+
+    assert tuple(item) == ("held", "active_decision_conflict")
+
+
+def test_adopt_does_not_resolve_multiple_remaining_matched_candidates(
+    tmp_path: Path,
+) -> None:
+    scenario = _scenario(tmp_path / "workspace")
+    with connect_database(scenario.workspace.db_path) as connection:
+        connection.execute(
+            "UPDATE match_candidates SET mechanical_status = 'matched' WHERE id = 209"
+        )
+        connection.commit()
+
+    service = ClassificationService(scenario.workspace)
+    identity = _create_identity(service)
+    run = _create_run(service, scenario, identity.id)
+
+    with connect_database(scenario.workspace.db_path) as connection:
+        item = connection.execute(
+            """SELECT resolution_status, reason_code, match_candidate_id
+               FROM classification_listed_items
+               WHERE classification_run_id = ? AND listed_post_id = 107""",
+            (run.id,),
+        ).fetchone()
+
+    assert tuple(item) == ("held", "multiple_matched_candidates", None)
+
+
+def test_explicit_rejection_leaves_one_provisional_match_and_unique_adopt_remains_valid(
+    tmp_path: Path,
+) -> None:
+    scenario = _scenario(tmp_path / "workspace")
+    with connect_database(scenario.workspace.db_path) as connection:
+        connection.executemany(
+            """INSERT INTO match_decisions (
+                match_candidate_id, decision, actor, reason, revision, created_at
+            ) VALUES (?, ?, ?, ?, 1, ?)""",
+            (
+                (212, "reject", "human", "fictional rejection", _CREATED_AT),
+                (203, "adopt", "agent", "fictional unique adoption", _CREATED_AT),
+            ),
+        )
+        connection.commit()
+
+    service = ClassificationService(scenario.workspace)
+    identity = _create_identity(service)
+    run = _create_run(service, scenario, identity.id)
+
+    with connect_database(scenario.workspace.db_path) as connection:
+        rejected_alternative = connection.execute(
+            """SELECT resolution_status, reason_code, match_candidate_id
+               FROM classification_listed_items
+               WHERE classification_run_id = ? AND listed_post_id = 109""",
+            (run.id,),
+        ).fetchone()
+        uniquely_adopted = connection.execute(
+            """SELECT resolution_status, reason_code, match_candidate_id
+               FROM classification_listed_items
+               WHERE classification_run_id = ? AND listed_post_id = 102""",
+            (run.id,),
+        ).fetchone()
+
+    assert tuple(rejected_alternative) == (
+        "linked",
+        "unique_after_recorded_rejections",
+        211,
+    )
+    assert tuple(uniquely_adopted) == ("linked", "active_adoption", 203)
+
+
+def test_representative_observation_prefers_quality_then_higher_parse_and_observation_ids(
+    tmp_path: Path,
+) -> None:
+    scenario = _scenario(tmp_path / "workspace")
+    service = ClassificationService(scenario.workspace)
+    identity = _create_identity(service)
+    value = service.repository.load_input(
+        author_identity_id=identity.id,
+        thread_parse_ids=scenario.thread_parse_ids,
+        article_parse_ids=scenario.article_parse_ids,
+        selected_match_run_ids=scenario.match_run_ids,
+        article_coverage="complete",
+    )
+
+    partial_priority_plan = build_classification_plan(value)
+    partial_priority_post = next(post for post in partial_priority_plan.posts if post.post_id == 1)
+    assert partial_priority_post.selected_observation_id == 1
+
+    observation_one = next(item for item in value.observations if item.id == 1)
+    observation_two = next(item for item in value.observations if item.id == 2)
+    higher_observation_id = replace(observation_two, id=90, ordinal=90)
+    higher_observation_id_lower_parse = replace(observation_one, id=100, ordinal=100)
+    thread_parses = tuple(
+        replace(item, status="succeeded") if item.id == 2 else item for item in value.thread_parses
+    )
+    tied_quality_value = replace(
+        value,
+        thread_parses=thread_parses,
+        observations=value.observations
+        + (higher_observation_id, higher_observation_id_lower_parse),
+    )
+
+    tied_priority_plan = build_classification_plan(tied_quality_value)
+    tied_priority_post = next(post for post in tied_priority_plan.posts if post.post_id == 1)
+
+    assert tied_priority_post.selected_observation_id == 90
+    assert any(
+        item.post_observation_id == 90
+        and item.role == "selected"
+        and item.selection_reason == "best_available_observation"
+        for item in tied_priority_post.observations
     )
 
 

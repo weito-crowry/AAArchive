@@ -166,7 +166,7 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 "selected_match_run_ids_max": 200,
                 "page_max": 50,
                 "article_coverage_default": "unknown",
-                "rules_version": "i4a-author-classification-1",
+                "rules_version": "i4a-author-classification-2",
                 "article_coverage_values": ["complete", "partial", "unknown"],
                 "actor_status_values": ["target_author", "other_author", "unknown"],
                 "listing_status_values": ["listed", "not_listed", "unknown"],

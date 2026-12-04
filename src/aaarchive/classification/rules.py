@@ -22,7 +22,7 @@ from aaarchive.classification.models import (
     WorkBelonging,
 )
 
-RULES_VERSION: Final = "i4a-author-classification-1"
+RULES_VERSION: Final = "i4a-author-classification-2"
 ListingResolution = Literal["linked", "held"]
 
 
@@ -344,29 +344,13 @@ def _resolve_listing(
         if (
             candidate.mechanical_status != "matched"
             or observation_id is None
+            or candidate.original_post_id is None
             or not candidate.evidence_valid
             or _candidate_evidence_conflict(candidate)
         ):
             return False
         subject_key = subject_by_observation.get(observation_id)
         return subject_key is not None and prepared[subject_key].hold_reason is None
-
-    adopted = [
-        item
-        for item in candidates
-        if item.active_decision is not None and item.active_decision.decision == "adopt"
-    ]
-    if adopted:
-        if any(not clean(item) for item in adopted):
-            return "held", "active_decision_conflict", None
-        adopted_subjects = {
-            subject_by_observation[item.post_observation_id]
-            for item in adopted
-            if item.post_observation_id is not None
-        }
-        if len(adopted_subjects) != 1:
-            return "held", "active_decision_conflict", None
-        return "linked", "active_adoption", min(adopted, key=lambda item: item.id)
 
     active_hold = [
         item
@@ -384,43 +368,53 @@ def _resolve_listing(
     ]
     if len(remaining) > 1:
         return "held", "multiple_matched_candidates", None
-    if len(remaining) == 1:
-        chosen = remaining[0]
-        if not clean(chosen):
-            if not chosen.evidence_valid:
-                return "held", "evidence_reference_invalid", None
-            if _candidate_evidence_conflict(chosen):
-                return "held", "evidence_conflict", None
-            if chosen.post_observation_id is not None:
-                subject_key = subject_by_observation.get(chosen.post_observation_id)
-                if subject_key is not None and prepared[subject_key].hold_reason is not None:
-                    return "held", "conflicting_observations", None
-            return "held", "matched_candidate_unresolved", None
-        if len(matched) == 1:
-            return "linked", "unique_clean_matched_candidate", chosen
-        if all(
-            item.active_decision is not None and item.active_decision.decision == "reject"
-            for item in matched
-            if item.id != chosen.id
-        ):
-            return "linked", "unique_after_recorded_rejections", chosen
-    if matched:
-        if any(
-            item.active_decision is not None and item.active_decision.decision == "reject"
-            for item in matched
-        ):
+
+    adopted = [
+        item
+        for item in candidates
+        if item.active_decision is not None and item.active_decision.decision == "adopt"
+    ]
+    if adopted:
+        if len(remaining) != 1 or any(item.id != remaining[0].id for item in adopted):
             return "held", "active_decision_conflict", None
-        if any(not item.evidence_valid for item in matched):
+        chosen = remaining[0]
+        if chosen.original_post_id is None:
+            return "held", "stable_post_id_missing", None
+        if not clean(chosen):
+            return "held", "active_decision_conflict", None
+        return "linked", "active_adoption", chosen
+
+    if not remaining:
+        if matched:
+            return "held", "active_decision_conflict", None
+        if any(item.mechanical_status == "ambiguous" for item in candidates):
+            return "held", "ambiguous_candidates", None
+        if any(item.mechanical_status == "conflict" for item in candidates):
+            return "held", "conflicting_candidates", None
+        return "held", "unmatched", None
+
+    chosen = remaining[0]
+    if chosen.original_post_id is None:
+        return "held", "stable_post_id_missing", None
+    if not clean(chosen):
+        if not chosen.evidence_valid:
             return "held", "evidence_reference_invalid", None
-        if any(_candidate_evidence_conflict(item) for item in matched):
+        if _candidate_evidence_conflict(chosen):
             return "held", "evidence_conflict", None
-        if any(
-            (subject_key := subject_by_observation.get(item.post_observation_id)) is not None
-            and prepared[subject_key].hold_reason is not None
-            for item in matched
-            if item.post_observation_id is not None
-        ):
-            return "held", "conflicting_observations", None
+        if chosen.post_observation_id is not None:
+            subject_key = subject_by_observation.get(chosen.post_observation_id)
+            if subject_key is not None and prepared[subject_key].hold_reason is not None:
+                return "held", "conflicting_observations", None
+        return "held", "matched_candidate_unresolved", None
+    if len(matched) == 1:
+        return "linked", "unique_clean_matched_candidate", chosen
+    if all(
+        item.active_decision is not None and item.active_decision.decision == "reject"
+        for item in matched
+        if item.id != chosen.id
+    ):
+        return "linked", "unique_after_recorded_rejections", chosen
+    if matched:
         return "held", "matched_candidate_unresolved", None
     if any(item.mechanical_status == "ambiguous" for item in candidates):
         return "held", "ambiguous_candidates", None

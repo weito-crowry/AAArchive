@@ -50,8 +50,8 @@ I3の採用・棄却・保留判断やI1/I2の原本・観測を更新しない�
 
 各selected MatchRunの各listed_posts行について:
 
-1. 各candidateのpost_observation_id、evidence.observation_ids、evidence内observation_evidenceが指定原作parse集合内にあり、match runのcandidate parse poolにも含まれることを検証する。代表観測と証拠参照が同一安定post IDを指すことを確認し、安定IDがない場合は同じthread/numberの観測対応を確認する。不一致はその掲載行をheldにする。
-2. 矛盾のないmatched candidateが一つだけなら決定的な暫定対応として利用できる。明示adoptは、そのcandidateがmatchedかつ矛盾なしの場合にだけ選択根拠になる。明示rejectは該当candidateを除外し、それで残ったmatched candidateが一つなら利用できる。複数matched、判断の矛盾、matched証拠の矛盾はheldにする。I3 matcherが保存した別candidateのambiguous/conflict証拠は代替候補として保持し、矛盾のない唯一matchedを妨げない。
+1. 各candidateのpost_observation_id、evidence.observation_ids、evidence内observation_evidenceが指定原作parse集合内にあり、match runのcandidate parse poolにも含まれることを検証する。代表観測と証拠参照が同一安定post IDを指すことを確認する。不一致はその掲載行をheldにする。安定post IDがないcandidateは、同じthread/numberの観測対応があってもlinkedにせず、`stable_post_id_missing`理由でheldにする。held後も特定できるcandidate ID、post observation ID等の参照は保持する。
+2. 矛盾のないmatched candidateが一つだけなら決定的な暫定対応として利用できる。active holdが掲載行のいずれかのcandidateにあれば、adoptとの併存を含め掲載行全体をheldにする。active adoptは、reject後に残るmatched candidateがちょうど一つで、adopt対象がそのcandidateであり、証拠に矛盾がない場合に選択根拠になる。reject後も複数matchedが残る場合はadoptがあってもheldにする。明示rejectは該当candidateを除外し、それで残ったmatched candidateが一つなら利用できる。複数matched、判断の矛盾、matched証拠の矛盾はheldにする。I3 matcherが保存した別candidateのambiguous/conflict証拠は代替候補として保持し、矛盾のない唯一matchedを妨げない。
 3. 選択candidate自身のconflictsとその観測別conflictsが空であることを確認する。candidate、決定行、掲載行、原作観測のすべての参照をclassification側からたどれるように保存する。I3 decision行は読取専用で、理由・actor・revisionを変更しない。
 4. linked対応にはarticle_parse_id、listed_post_id、ordinal、match_run_id、match_candidate_id、stable post IDまたは原作post_observation IDを保存する。同じ原作postが複数記事に載る場合はpost分類行を一つにまとめ、各掲載行を別々に保持する。held行は候補IDと、特定できる範囲のstable post/observation IDを失わない。
 5. 不正project/parse/run、one-to-oneでないrun対応、原作parse集合外への参照などrun全体の入力契約違反は永続化前に拒否する。掲載行固有の未一致・複数matched・矛盾は全runを捨てずheld行として保存する。
@@ -64,7 +64,7 @@ actor:
 - other_author: 競合のない非空tripが存在し、identity aliasのいずれにも一致しない。これは選択scope上の非対象tripを表し、現実の作者個人を特定する値ではない。
 - unknown: tripがない、trip観測が矛盾する、または観測の矛盾によりidentity判定を安全に選べない。UID単独ではtarget_authorにしない。
 
-同一stable post IDの複数観測はtrip/name/uid/datetimeの既知値および本文（NFCと改行のみの比較値）を照合する。複数の非空値が異なる項目があればconflicting_observationsで保留し、actorをunknownにする。観測は削除せず全IDと役割を保存する。矛盾しない場合は情報のある観測を優先し、同点はparse ID、observation IDの昇順で代表観測を決め、選択理由を記録する。
+同一stable post IDの複数観測はtrip/name/uid/datetimeの既知値および本文（NFCと改行のみの比較値）を照合する。複数の非空値が異なる項目があればconflicting_observationsで保留し、actorをunknownにする。観測は削除せず全IDと役割を保存する。矛盾しない場合は、parse statusがsucceeded、本文状態がpresent/empty、tripあり、UIDありの順に情報量を優先する。同等の情報量ではparse IDの大きい観測、続いてobservation IDの大きい観測を代表に選び、`best_available_observation`理由を記録する。
 
 listing:
 
@@ -79,13 +79,15 @@ work_belonging:
 
 post_kindは全件unknown、acceptanceは全件pendingで開始する。I4-Aではmain/title/bonus/correction/setting/notice/chat/readerの意味判定や採否を行わない。各軸に値・origin・理由を独立して保持する。actor/listing/workのI4-A規則結果はdeterministic由来、意味分類されないpost_kindとacceptanceはdefault由来である。rule versionと入力fingerprintはrunに保存し、各軸の根拠/理由は個別に保持する。
 
-stable post IDがない原作観測も失わず観測単位の分類行として残す。stable IDがない掲載行はlinkedにせずheldとする。
+stable post IDがない原作観測も失わず観測単位の分類行として残す。stable IDがない掲載行は`stable_post_id_missing`理由でlinkedにせずheldとし、candidate/observation参照を保持する。
 
 ## 永続化と再実行
 
 schema v4にauthor identity/alias、classification run、run/article mapping、post classification、source observation、listed occurrence、candidate referenceのテーブルを追加する。I1/I2/I3テーブルは変更・削除せず、既存parse/raw/match/decision行を保持する。新規workspaceは直接v4、既存v3はproject migrateの明示操作でv4へ移行する。未知schemaは拒否する。migrationは単一transactionで行う。
 
 author identityは作成後に上書きしない。別alias構成は別identityとして保存する。同一identity設定の再作成はconfig fingerprintで再利用する。分類runのfingerprintにはproject、article/thread parse IDとparse fingerprint、article→match run対応と各runのfingerprint/rules revision、author identityの設定fingerprint、各候補の最新decision revision fingerprint、coverage値、I4-A rules versionを含める。同一fingerprintは既存runを返し、decision/parse/alias/rule変更は新runを作る。過去runとdecisionは保持する。
+
+レビュー修正後のI4-A rules versionは`i4a-author-classification-2`とする。stable post ID欠落・active hold/adopt優先順位の修正を旧snapshotへ混在させず、同じ入力でも新しい規則版で別runとして保存する。
 
 実装のrepositoryは各分類runのinputを一度のSQLite書込transactionに保存する。照合・作者分類はapplication serviceで行い、SQLite接続はrepositoryが所有する。MCPはserviceを呼ぶ薄い入口とする。
 
