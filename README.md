@@ -4,7 +4,7 @@ AA作品の原作探索・収集・整理基盤。利用者は作品とまとめ
 
 ## 現在の状態
 
-設計文書はDRAFTのまま。I0/I1の品質基盤・原本取得、I2-A/B/C/Dの共通解析モデル、I3-A/Bの探索・照合サービスとMCPを実装した。新規workspaceはschema v3を使い、I2の実サイト受入結果と未確認範囲は下記に記録する。初期実証対象は「文化汚染（サブカル）なのは」。対象原作スレッドの確定、全話収録範囲、作品整理、実ChatGPTからのMCP接続とI3-C実探索は未実施。
+設計文書全体はDRAFTのまま。I0/I1の品質基盤・原本取得、I2-A/B/C/Dの共通解析モデル、I3-A/Bの探索・照合サービスとMCP、I4-Aの決定的作者識別・分類snapshotを実装した。新規workspaceはschema v4を使う。I3-Cやる夫BOOK実運用のcloseoutは[記録](docs/i3-yaruobook-operational-closeout.md)、I4-Aの契約と隔離実証は[設計](docs/i4-author-classification-design.md)・[実証記録](docs/i4a-yaruobook-isolated-proof.md)を参照する。初期実証対象「文化汚染（サブカル）なのは」の全話収録範囲と整理は未確認。I4-B外部Agent分類、I5話構成・訂正/補足・採否・exportは未実装。
 
 ## 開発環境
 
@@ -39,7 +39,7 @@ uv run aaarchive acquire --workspace .\workspace --file .\saved-index.html --sou
 uv run aaarchive links --workspace .\workspace --fetch-id 1 --include-text "第[0-9]+話" --limit 50
 uv run aaarchive acquire --workspace .\workspace --links-from 1 --include-url "/story/" --same-host --limit 50
 
-# 既存workspaceを明示的にschema v3へ移行し、利用可能adapterを確認
+# 既存workspaceを明示的にschema v4へ移行し、利用可能adapterを確認
 uv run aaarchive project migrate --workspace .\workspace
 uv run aaarchive adapters list
 
@@ -53,7 +53,7 @@ uv run aaarchive parsed show --workspace .\workspace --parse-id 1 --limit 20 --o
 
 `project init`以外は既存workspaceを要求する。`source add`はHTTP(S) URLを登録するが、自動巡回や取得は行わない。URLはfragmentを正規化時に取り除きqueryを保持する。HTTP(S)以外、userinfo付き、authority内に空白があるURLは入力エラーとして扱う。HTTP cacheは同じ正規化URLの最後の成功を使い、`--refresh`はHTTP要求を再実行する。取得原本はContent-Encoding展開後の本文バイト列をSHA-256で識別し、`raw/<sha256>.bin`へ一度だけ書く。内容が変わった再取得も前の原本を保持する。
 
-新規workspaceはSQLite schema v3。既存v1はv1→v2→v3、既存v2はv2→v3へ`project migrate`で明示移行する。移行ではI1のfetch/raw artifactとI2のparse/observationを保持し、原本を再取得しない。v3への再実行は変更なし、未知versionは拒否する。既存データが重要な場合は、移行前にSQLiteのbackup APIでDBを別ファイルへ保存し、移行後に`project status`と必要なfetch/原本を確認する。サイト解析は保存済みfetchだけを読み、HTTP再取得は行わない。2026-12-02のI2受入記録にあるschema v2はI2受入時点の履歴であり、現在の新規workspace契約はv3。
+新規workspaceはSQLite schema v4。既存v1はv1→v2→v3→v4、既存v2はv2→v3→v4、既存v3はv3→v4へ`project migrate`で明示移行する。v4 migrationはI1/I2/I3の記録を保持してI4-Aテーブルを追加し、原本を再取得しない。v4への再実行は変更なし、未知versionは拒否する。既存データが重要な場合は移行前にSQLite backup APIで別ファイルへ保存し、移行後に`project status`と必要なfetch/原本を確認する。サイト解析は保存済みfetchだけを読み、HTTP再取得は行わない。2026-12-02のI2受入記録にあるschema v2は当時の履歴であり、現在の契約はv4。
 
 `parse`はfetch URLに対応するadapterを選び、`--kind`/`--adapter`で明示指定できる。`--refresh`は原本を再取得せず新しいparse観測を作る。同条件の成功結果は再利用し、部分/失敗結果や異なるadapter revisionは別parseとして保持する。`parsed list`と`parsed show`は`--limit`/`--offset`でページングする。本文は既定で省略され、`parsed show --include-body`で要求したページ分だけ返す。parseのpartial/failed/unsupported、結果なしは終了コード1、入力不正は2。adapter一覧と成功/再利用済みparse、通常のread操作は0を返す。
 
@@ -95,11 +95,11 @@ uv run aaarchive parsed show --workspace .\workspace --parse-id 1 --limit 20 --o
 
 I3は[ChatGPT主導探索・照合設計（DRAFT）](docs/i3-agent-discovery-design.md)の方針を優先し、ChatGPTがWeb探索・取得対象選択・原作特定を主導する。AAArchiveは保存済み情報の検索、明示URLの取得・解析、決定的な投稿照合、候補と判断履歴の保存を行う。独自LLM呼出し、自律探索器、汎用Web検索API、Workflow、GUIは含めない。
 
-- schema v3は候補URL・根拠・調査状態、`MatchRun`、投稿ごとの`MatchCandidate`、revision付き`MatchDecision`を保存する。既存v1/v2からの移行は明示操作で行い、I1 fetch/raw artifactとI2 parse/observationを保持する。
+- schema v3で追加した候補URL・根拠・調査状態、`MatchRun`、投稿ごとの`MatchCandidate`、revision付き`MatchDecision`をv4でも保持する。v4はauthor identity、分類run、投稿分類軸、掲載行とcandidate/observation逆参照を追加する。v1/v2/v3からの移行は明示操作で行い、I1 fetch/raw artifactとI2 parse/observationを保持する。
 - `DiscoveryService`は保存済みboard/thread/post observationとlisted postを、件数・offset付きで検索する。title、board、thread key、レス番号、trip、uid、原作日時、本文文字列をフィルタに使い、検索結果はparse IDと永続観測IDの参照を返す。本文サンプルは短く、原文のAA空白は保持する。
 - `match_article`は1記事と最大20件のthread parseを決定的に比較する。候補索引は元番号、本文完全一致・NFC/改行一致、日時+trip、日時+uidの和集合を使い、候補group内の全観測を従来どおり比較する。完全一致と限定正規化を別証拠で記録し、空/欠落/削除、短文、メタ矛盾、曖昧・不一致を区別する。弱い証拠だけでは`matched`にしない。同じthread/postの再観測を別候補へ重複させず、partial parseも利用する。ChatGPT/人間の採用・棄却・保留は機械判定と分離して追記し、以前の判断を上書きしない。`match_get`は各根拠のparse IDとページoffsetを返すため、必要な原文は`parsed_get`で該当位置だけ取得できる。
 - `match_articles`は明示された記事parse IDを最大10件、thread parse候補poolを最大50件受け取り、本文を読まず各parse内の全投稿日時から範囲を作る。`YYYY/MM/DD(曜日) HH:MM:SS`だけを厳密に解釈し、曜日と実日付も照合する。記事側日時の欠落・未対応形式は`article_datetime_missing`/`article_datetime_unparseable`等の理由で`held`にする。thread側の欠落・未対応日時は`thread_datetime_missing_conservative_include`/`thread_datetime_unparseable_conservative_include`等を個別に示し、候補から除外しない。完全な日時範囲が重なるparseを選び、20件を超える場合や候補なしも理由付き`held`として返す。記事ごとに既存`match_article`を順次呼び出し、成功runは個別に保存・再利用する。失敗した記事があっても後続記事を処理する。自動取得、採用、分類は行わない。
-- MCPツールは`describe`、`project_list/create/status`、`source_add/list`、`acquire_parse`、`parsed_list/get`、`search_threads/posts`、`candidate_add/list`、`match_article/articles/get/decide`、`discovery_status`。CLIの既存取得・解析操作と同じI1/I2サービスを使い、探索・照合処理は独立したDiscoveryServiceに置く。
+- MCPツールはI3の取得・解析・探索・照合契約に加え、I4-Aの`author_identity_create/list`、`classification_create`、`classification_run_get/list`、`classification_posts`、`classification_post_get`を提供する。MCPは計25 tools。分類は最大thread parse 50件、article parse/run 200件を受け、応答本文を既定省略する。分類処理は独立したservice/repositoryを使う。
 - MCPのworkspaceは`AAARCHIVE_WORKSPACE_ROOTS`で明示したroot本体と直下workspaceから登録する。rootを既存I2 workspace自身に指定する方法と、親rootにworkspaceを置く方法を使える。呼出側は返されたproject IDだけを渡し、任意path読取りやコマンド実行はできない。
 - `acquire_parse`は明示したHTTP(S) URLを順次最大2件取得し、I1のcache・retry・サイズ/redirect制限を使う。MCP経路ではloopback/private/link-local等の宛先とredirect先を拒否する。HTTP失敗、partial parse、unsupported parseを個別に返す。
 - 応答は60 KiB以下。検索ページは最大50件、候補一覧は最大10件、照合ページは最大20件。`match_articles`の上限は記事parse 10件、候補pool 50件、記事ごとの照合候補20件。本文は既定で省略し、`parsed_get`で1投稿ずつ明示取得する。本文chunkは要求最大12,000文字（既定4,000文字）で、offset・次offset・全長・省略状態を返す。
@@ -189,7 +189,7 @@ TunnelがreadyになったらChatGPT webのPluginsから「Add custom MCP server
 
 MCP経路の公開URL検査は各HTTP要求とredirect前にDNS結果を検証するが、そのIPをHTTP接続へpinせず、検査と接続の間のDNS変更までは防がない。HTTP clientは環境proxy設定を利用できるため、proxy側で名前解決される場合はローカル検査結果と接続先が一致しない可能性がある。この検査を完全なDNS rebinding/proxy境界とは扱わず、MCPはloopbackへbindし、実利用では認証済み既存Secure MCP Tunnelを使う。取得対象はChatGPTが明示選択した公開HTTP(S) URLに限定する。
 
-### I3-A/B ローカル受入結果と残件
+### I3-A/B ローカル受入結果と当時の残件
 
 2026-12-02のWindows Python 3.14.10 / uv 0.13.7で確認した。
 
@@ -199,8 +199,18 @@ MCP経路の公開URL検査は各HTTP要求とredirect前にDNS結果を検証�
 - MCP SDK clientによる架空fixtureの取得→解析→parse絞込検索→ページング/状態フィルタ付き照合→判断保存、URL variantの取得状態更新、partial単独/混在集計、認証、workspace境界、本文chunk、応答上限を含む回帰を確認。外部サイトやLLMへの通信は使わない。
 - `uv run python scripts/check_code_size.py --worktree`とstage-0検査は終了コード0、各55 Python files。`git diff --check`と`git diff --cached --check`も終了コード0。
 - 2026-12-02時点で`tunnel-client` v0.0.21のsample一覧とhelpをread-only確認し、`sample_mcp_remote_no_auth`、MCP runtime/discovery headerの環境変数参照、OAuth discovery無効化の引数を確認。TaskHubの既存profile手順でもBearer header注入方式を確認し、既存Tunnel ID/profile/key、Tunnel、ChatGPT接続は参照・変更・作成していない。
-- loopback TCP smoke: 固定port `8766`は空き、別のhealth候補`8791`も空きであることを確認。`/health`は`ok`、公式Python SDK clientはinitialize後にprotocol `2026-07-28`を選択し、`tools/list`で17 tools、`tools/call describe`でschema v3を確認した。ローカルBearerはプロセス環境だけで渡し出力しない。これはローカルMCPの実呼出しであり、実ChatGPT接続ではない。
-- Secure MCP Tunnelで認証済みtunnel-clientが固定BearerをMCP runtime/discoveryへ注入する接続手順を記録した。Tunnelの起動・既存設定変更・ChatGPT接続登録と実ChatGPTからのtool call、および実サイトを使うI3-C探索は未実施。I3設計文書はDRAFTのまま。
+- 2026-12-02時点のloopback smokeは`tools/list` 17件、schema v3だった。I4-A追加前の履歴として残す。現在のschema/tool数とI3-C実運用結果はこのREADME冒頭、[I3 closeout](docs/i3-yaruobook-operational-closeout.md)、I4-A節を参照。
+- Secure MCP TunnelでBearerをMCP runtime/discoveryへ渡す手順を当時記録した。TunnelとChatGPTからの実tool call、実サイトI3-C探索はその時点では未実施だったが、その後のI3-C実運用closeoutは別記録に確認済み。設計文書全体はDRAFTのまま。
+
+## I3-C やる夫BOOK実運用 closeout
+
+ChatGPTが実運用MCPから原作thread 25件・26,987投稿とまとめarticle 120件・8,437掲載投稿を取得・解析し、全8,437掲載行をmatched、記事単位ambiguous/unmatchedを0で確認した。部分文字列trip検索件数と掲載件数の差を未掲載数とはみなさない。採用run、partial原作parse、集計制約は[closeout記録](docs/i3-yaruobook-operational-closeout.md)を参照。
+
+## I4-A 作者識別・分類snapshot
+
+schema v4上に明示指定parse/run・exact trip aliasから作る不変の決定的snapshotを追加した。stable post IDごとに原作観測をまとめ、複数記事掲載を別 occurrence として保持する。作者判定、掲載状態、根拠付きの暫定作品所属、投稿種別、採否は独立し、UID単独から作者を確定しない。I3判断や原本を更新せず、外部LLM/意味分類/episode構成/exportを行わない。同一入力fingerprintは再利用し、本文を含まないMCPページングで分類と逆参照を読む。
+
+実作品DBをSQLite backup APIで隔離複製し、v3→v4 migration後に明示された25 thread parse、120 article parse、120 selected match runでsnapshotを作成した。原本DB/raw、稼働サービスは変更していない。作者・掲載・保留集計とparse150由来のpartial状態は[I4-A実証記録](docs/i4a-yaruobook-isolated-proof.md)に記録する。I4-Bは外部Agent構造化分類、I5は話構成・訂正/補足・採否・exportを扱う。
 
 I1の小さな詳細判断（正規表現の組合せ、same-host基準、未解決候補、対象なしの終了コード、Retry-After上限、source URLなしローカル取込のcache扱い）は上記CLI操作節に記録した。設計詳細は[DRAFTのI1取得・永続化設計](docs/i1-acquisition-design.md)を参照する。このREADMEの運用・受入記録は設計文書の承認状態を変更しない。
 

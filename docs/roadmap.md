@@ -10,8 +10,9 @@
 | I1 | workspace・原本取得・共通モデル | I0 | 原本保存、取得記録、再取得制御 |
 | I2 | まとめ/掲示板アダプター | I1 | 記事/レス抽出、したらば解析 |
 | I3 | ChatGPT主導の探索・照合支援、MCP | I2 | 検索/取得/照合ツール、根拠付き原作対応 |
-| I4 | 作者識別・投稿分類 | I3 | 自動分類、外部Agent入出力 |
-| I5 | 話構成・訂正関連・修正 | I4 | 再利用可能な作品構成 |
+| I4-A | 作者識別・決定的分類snapshot | I3 | schema v4、exact trip、掲載根拠、分類参照 |
+| I4-B | 外部Agent分類 | I4-A | 構造化task/result、検証、cache、文脈 |
+| I5 | 話構成・訂正関連・修正 | I4-B | 再利用可能な作品構成 |
 | I6 | 連続実行・出力・実証 | I5 | 再開、品質報告、章別JSON |
 | I7 | 実証結果を基に拡張 | I6 | サイト追加、連携、必要なGUI等 |
 
@@ -47,9 +48,11 @@ ChatGPT等の外部Agentが探索を主導する。候補の絞込み、取得�
 
 ## 6. I4: 作者・分類
 
-作者identity、トリップ変更、作品所属、種別のルール分類、LLM用タスク入出力、結果のschema検証、cacheを実装する。モデルProviderは利用可能性と費用を確認して選ぶ。自動呼出し未接続でも外部Agentによる分類結果を取り込める。
+I4-Aは実装済みの[exact trip作者識別・決定的snapshot契約](i4-author-classification-design.md)に従う。明示parse/runを受け、stable post ID、掲載逆参照、既存判断、証拠矛盾、unknown/heldを保持する。作者識別・掲載状態・暫定work membership・post kind・採否を分離する。実運用scopeでの隔離実証は[I4-A実証記録](i4a-yaruobook-isolated-proof.md)に示す。
 
-受入: 雑談所の架空fixtureで同一作者の別作品、雑談、訂正、補足、読者投稿を区別。まとめ掲載済みと未掲載の候補を区別。曖昧な結果を保留し、存在しないIDを拒否、再実行で無用なLLM消費なし。実作品で抽出した確認サンプルと比較し誤分類・人間修正件数を記録する。
+I4-Bでは外部Agentに渡す構造化分類task/result、結果schema検証、cache、必要な前後文脈を扱う。Provider/API選定は実利用要件が固まった段階に行い、自動呼出しや意味分類をI4-Aの決定的基盤へ混在させない。
+
+I4-A受入は架空fixtureのidentity・重複掲載・観測競合・判断履歴・不正run検証、および隔離SQLite backupでの実作品集計。I4-B受入では同一作者の別作品、雑談、訂正、補足、読者投稿の分類taskを構造化し、曖昧/不正応答とcache再利用を検証する。
 
 ## 7. I5: 構成と修正
 

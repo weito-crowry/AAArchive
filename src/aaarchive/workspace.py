@@ -91,7 +91,7 @@ class Workspace:
                     "SELECT id, name, created_at FROM projects ORDER BY rowid LIMIT 1"
                 ).fetchone()
                 if row is None:
-                    raise UnsupportedSchemaError("workspace schema v3 has no project")
+                    raise UnsupportedSchemaError("workspace schema v4 has no project")
                 project = _project_from_row(row)
                 if project.name != cleaned_name:
                     raise WorkspaceConflictError("workspace already belongs to a different project")
@@ -101,7 +101,7 @@ class Workspace:
 
     @classmethod
     def open(cls, root: Path) -> Workspace:
-        """既存のschema v3 workspaceを開く。"""
+        """既存のschema v4 workspaceを開く。"""
         workspace_root = root.expanduser().resolve()
         db_path = workspace_root / "archive.sqlite3"
         if not db_path.is_file():

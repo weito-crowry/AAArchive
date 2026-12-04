@@ -166,7 +166,7 @@ def _dispatch(arguments: argparse.Namespace) -> tuple[dict[str, object], int]:
         return {
             "status": "succeeded",
             "migrated": migrated,
-            "schema_version": 3,
+            "schema_version": 4,
         }, 0
     if arguments.command == "adapters" and arguments.adapter_command == "list":
         adapters = default_adapter_registry().list_adapters()

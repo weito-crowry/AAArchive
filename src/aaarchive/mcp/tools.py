@@ -10,6 +10,15 @@ from mcp.server.mcpserver import MCPServer
 
 from aaarchive import __version__
 from aaarchive.acquisition import AcquisitionService
+from aaarchive.classification.models import (
+    Acceptance,
+    ActorStatus,
+    ListingStatus,
+    PostKind,
+    WorkBelonging,
+)
+from aaarchive.classification.rules import RULES_VERSION
+from aaarchive.classification.service import ClassificationService
 from aaarchive.discovery.bulk_matching import (
     MAX_BULK_ARTICLE_PARSE_IDS,
     MAX_MATCH_CANDIDATE_PARSE_IDS,
@@ -98,7 +107,7 @@ class MCPToolset:
                 {
                     "name": "AAArchive",
                     "version": __version__,
-                    "schema_version": 3,
+                    "schema_version": 4,
                     "tools": [
                         "project_list",
                         "project_create",
@@ -117,6 +126,13 @@ class MCPToolset:
                         "match_get",
                         "match_decide",
                         "discovery_status",
+                        "author_identity_create",
+                        "author_identity_list",
+                        "classification_create",
+                        "classification_run_get",
+                        "classification_run_list",
+                        "classification_posts",
+                        "classification_post_get",
                     ],
                     "max_response_bytes": _MAX_RESPONSE_BYTES,
                     "body_opt_in": True,
@@ -127,6 +143,33 @@ class MCPToolset:
                         "thread_parse_ids_max": MAX_THREAD_PARSE_POOL_IDS,
                         "selected_thread_parse_ids_max": MAX_MATCH_CANDIDATE_PARSE_IDS,
                         "date_format": "YYYY/MM/DD(weekday) HH:MM:SS",
+                    },
+                    "classification_limits": {
+                        "rules_version": RULES_VERSION,
+                        "trip_aliases_max": 20,
+                        "thread_parse_ids_max": 50,
+                        "article_parse_ids_max": 200,
+                        "selected_match_run_ids_max": 200,
+                        "page_max": 50,
+                        "article_coverage_default": "unknown",
+                        "article_coverage_values": ["complete", "partial", "unknown"],
+                        "actor_status_values": ["target_author", "other_author", "unknown"],
+                        "listing_status_values": ["listed", "not_listed", "unknown"],
+                        "work_belonging_values": ["target", "other_work", "unrelated", "unknown"],
+                        "post_kind_values": [
+                            "main",
+                            "title",
+                            "bonus",
+                            "correction",
+                            "setting",
+                            "notice",
+                            "chat",
+                            "reader",
+                            "unknown",
+                        ],
+                        "acceptance_values": ["included", "excluded", "pending"],
+                        "origin_values": ["deterministic", "model", "human", "default"],
+                        "body_included": False,
                     },
                     "workspace_roots": self.registry.roots_for_tools(),
                 }
@@ -545,6 +588,123 @@ class MCPToolset:
         def discovery_status(project_id: str) -> str:
             status = DiscoveryService(self.registry.get(project_id).workspace).status()
             return _render(asdict(status))
+
+        @register_tool(
+            "Create or reuse an explicit author identity from exact trip aliases and provenance."
+        )
+        def author_identity_create(
+            project_id: str,
+            label: str,
+            trip_aliases: list[str],
+            evidence: str,
+            configured_by: Literal["user", "agent"] = "user",
+        ) -> str:
+            identity = ClassificationService(
+                self.registry.get(project_id).workspace
+            ).create_author_identity(
+                label=label,
+                trip_aliases=tuple(trip_aliases),
+                configured_by=configured_by,
+                evidence=evidence,
+            )
+            return _render(asdict(identity))
+
+        @register_tool("List configured author identities for a project.")
+        def author_identity_list(project_id: str, limit: int = 20, offset: int = 0) -> str:
+            _validate_page(limit, offset, maximum=50)
+            page = ClassificationService(
+                self.registry.get(project_id).workspace
+            ).list_author_identities(limit=limit, offset=offset)
+            return _render(_page_payload(page.total, page.limit, page.offset, page.items))
+
+        @register_tool(
+            "Create or reuse a deterministic author-classification snapshot "
+            "from explicit parses and match runs."
+        )
+        def classification_create(
+            project_id: str,
+            author_identity_id: int,
+            thread_parse_ids: list[int],
+            article_parse_ids: list[int],
+            selected_match_run_ids: list[int],
+            article_coverage: Literal["complete", "partial", "unknown"] = "unknown",
+        ) -> str:
+            result = ClassificationService(self.registry.get(project_id).workspace).create_run(
+                author_identity_id=author_identity_id,
+                thread_parse_ids=tuple(thread_parse_ids),
+                article_parse_ids=tuple(article_parse_ids),
+                selected_match_run_ids=tuple(selected_match_run_ids),
+                article_coverage=article_coverage,
+            )
+            return _render(asdict(result))
+
+        @register_tool("Read one immutable author-classification run summary.")
+        def classification_run_get(project_id: str, classification_run_id: int) -> str:
+            result = ClassificationService(self.registry.get(project_id).workspace).get_run(
+                classification_run_id
+            )
+            return _render(asdict(result))
+
+        @register_tool("List immutable author-classification run summaries.")
+        def classification_run_list(project_id: str, limit: int = 20, offset: int = 0) -> str:
+            _validate_page(limit, offset, maximum=50)
+            page = ClassificationService(self.registry.get(project_id).workspace).list_runs(
+                limit=limit, offset=offset
+            )
+            return _render(_page_payload(page.total, page.limit, page.offset, page.items))
+
+        @register_tool(
+            "List classified original posts with independent author, listing, work, "
+            "kind, and acceptance filters."
+        )
+        def classification_posts(
+            project_id: str,
+            classification_run_id: int,
+            limit: int = 50,
+            offset: int = 0,
+            actor_status: ActorStatus | None = None,
+            listing_status: ListingStatus | None = None,
+            work_belonging: WorkBelonging | None = None,
+            post_kind: PostKind | None = None,
+            acceptance: Acceptance | None = None,
+        ) -> str:
+            _validate_page(limit, offset, maximum=50)
+            page = ClassificationService(self.registry.get(project_id).workspace).list_posts(
+                classification_run_id,
+                limit=limit,
+                offset=offset,
+                actor_status=actor_status,
+                listing_status=listing_status,
+                work_belonging=work_belonging,
+                post_kind=post_kind,
+                acceptance=acceptance,
+            )
+            return _render(_page_payload(page.total, page.limit, page.offset, page.items))
+
+        @register_tool(
+            "Read one classified post with paged observation and article-match "
+            "references; bodies are omitted."
+        )
+        def classification_post_get(
+            project_id: str,
+            classification_run_id: int,
+            classification_post_id: int,
+            listing_limit: int = 20,
+            listing_offset: int = 0,
+            observation_limit: int = 20,
+            observation_offset: int = 0,
+        ) -> str:
+            _validate_page(listing_limit, listing_offset, maximum=50)
+            _validate_page(observation_limit, observation_offset, maximum=50)
+            result = ClassificationService(self.registry.get(project_id).workspace).get_post(
+                classification_run_id,
+                classification_post_id,
+                listing_limit=listing_limit,
+                listing_offset=listing_offset,
+                observation_limit=observation_limit,
+                observation_offset=observation_offset,
+            )
+            return _render(asdict(result))
 
         return server
 
