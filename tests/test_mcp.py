@@ -2,6 +2,7 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import patch
 
 import httpx
 import httpx2
@@ -563,6 +564,88 @@ async def _exercise_mcp(tmp_path: Path) -> None:
             assert next_ref["limit"] == 1
             assert next_ref["body_offset"] == 1_000
             assert len(json.dumps(task_page, ensure_ascii=False).encode("utf-8")) <= 60 * 1024
+
+            body_parts = [target_context["body"]]
+            chunk_offset = target_context["body_chunk"]["next_offset"]
+            final_chunk: dict[str, Any] = target_context["body_chunk"]
+            while chunk_offset is not None:
+                chunk_page = _decode(
+                    await client.call_tool(
+                        "semantic_task_get",
+                        {
+                            "project_id": project_id,
+                            "classification_run_id": classification["id"],
+                            "semantic_task_ids": [task["id"]],
+                            "body_offset": chunk_offset,
+                            "body_chars": 1_000,
+                        },
+                    )
+                )
+                chunk_context = chunk_page["items"][0]["context"][0]
+                final_chunk = chunk_context["body_chunk"]
+                returned_body = chunk_context["body"]
+                assert final_chunk["offset"] == chunk_offset
+                assert final_chunk["returned_chars"] == len(returned_body)
+                assert returned_body == _BODY[chunk_offset : chunk_offset + len(returned_body)]
+                body_parts.append(returned_body)
+                chunk_offset = final_chunk["next_offset"]
+            assert "".join(body_parts) == _BODY
+            assert final_chunk["complete"] is True
+            assert final_chunk["next_offset"] is None
+
+            zero_body_page = _decode(
+                await client.call_tool(
+                    "semantic_task_get",
+                    {
+                        "project_id": project_id,
+                        "classification_run_id": classification["id"],
+                        "semantic_task_ids": [task["id"]],
+                        "body_offset": 1_000,
+                        "body_chars": 0,
+                    },
+                )
+            )
+            zero_body_context = zero_body_page["items"][0]["context"][0]
+            assert zero_body_context["body"] == ""
+            assert zero_body_context["body_chunk"] == {
+                "offset": 1_000,
+                "returned_chars": 0,
+                "total_chars": len(_BODY),
+                "next_offset": 1_000,
+                "complete": False,
+            }
+            assert zero_body_context["next_parsed_get_reference"]["body_offset"] == 1_000
+
+            with patch("aaarchive.mcp.tools._MAX_RESPONSE_BYTES", 6 * 1024):
+                size_limited_page = _decode(
+                    await client.call_tool(
+                        "semantic_task_get",
+                        {
+                            "project_id": project_id,
+                            "classification_run_id": classification["id"],
+                            "semantic_task_ids": [task["id"]],
+                            "limit": 1,
+                            "body_chars": 1_000,
+                        },
+                    )
+                )
+            assert size_limited_page["body_chars_per_context"] < 1_000
+            assert size_limited_page["body_chars_per_context"] > 0
+            assert size_limited_page["returned"] == 1
+            assert size_limited_page["max_response_bytes"] == 6 * 1024
+            compact_page = json.dumps(size_limited_page, ensure_ascii=False, separators=(",", ":"))
+            assert len(compact_page.encode("utf-8")) <= 6 * 1024
+            for size_limited_task in size_limited_page["items"]:
+                size_limited_context = size_limited_task["context"][0]
+                size_limited_body = size_limited_context["body"]
+                size_limited_chunk = size_limited_context["body_chunk"]
+                assert size_limited_body == _BODY[: len(size_limited_body)]
+                assert size_limited_chunk["offset"] == 0
+                assert size_limited_chunk["returned_chars"] == len(size_limited_body)
+                assert size_limited_chunk["total_chars"] == len(_BODY)
+                assert size_limited_chunk["next_offset"] == len(size_limited_body)
+                assert size_limited_chunk["complete"] is False
+
             second_task_page = _decode(
                 await client.call_tool(
                     "semantic_task_get",

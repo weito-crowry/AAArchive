@@ -1110,6 +1110,7 @@ def _semantic_context_payload(
     start = context.body_offset
     loaded_end = start + len(context.body)
     end = min(start + body_chars, loaded_end, context.body_char_count)
+    returned_chars = end - start
     complete = end >= context.body_char_count
     parsed_get: dict[str, object] = {
         "project_id": project_id,
@@ -1139,10 +1140,10 @@ def _semantic_context_payload(
         "body_utf8_bytes": context.body_utf8_bytes,
         "body_char_count": context.body_char_count,
         "metadata": context.metadata,
-        "body": context.body[start:end],
+        "body": context.body[:returned_chars],
         "body_chunk": {
             "offset": start,
-            "returned_chars": end - start,
+            "returned_chars": returned_chars,
             "total_chars": context.body_char_count,
             "next_offset": end if not complete else None,
             "complete": complete,
