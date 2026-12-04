@@ -39,12 +39,12 @@ flowchart TD
 | adapters | 掲示板/まとめの構造から共通モデルへ変換 | DB書込み、分類 |
 | discovery | Agent向け原作候補の検索・絞込み・根拠管理 | 初期の自律探索計画、HTTP固有処理、本文編集 |
 | matching | 掲載レスと原作レスの照合、証拠・候補・状態 | 意味的な作品所属の決定 |
-| classification | I4-A exact tripによる作者識別、掲載状態、根拠つき暫定作品所属snapshot | 原本書換え、意味的な投稿分類 |
+| classification | I4-A deterministic snapshotとI4-B外部Agent向け意味分類task/resultの検証・永続化 | 原本書換え、LLM呼出し、episode編集 |
 | curation | 話構成、採否・順序、補足/訂正関連、手動修正 | 小説の本文生成 |
 | repository | SQLite永続化、照会、migration、原本参照 | サイト固有処理 |
 | pipeline | 工程実行、入力指紋、進捗、再開、処理結果集計 | 独自汎用Workflow言語 |
 | export | 検証済みの作品スナップショットと外部形式への変換 | 原作取得や再分類 |
-| interfaces | CLI、I3/I4-AのMCP、将来のGUI、構造化操作 | 中核ロジックの重複 |
+| interfaces | CLI、I3/I4-A/I4-BのMCP、将来のGUI、構造化操作 | 中核ロジックの重複 |
 
 ## 3. パッケージ構成（提案）
 
@@ -91,7 +91,7 @@ docs/
 
 I4-Aは指定されたI3 thread parse、article parse、match run、exact trip aliasから作者・掲載・根拠つき作品所属の決定的snapshotを作る。UID単独で作者を確定せず、作品所属・post kind・採否を意味判定しない。作者、掲載、work、kind、acceptanceの状態とorigin/reasonを独立してSQLiteへ保存し、同じ入力fingerprintを再利用する。
 
-I4-Bは必要な本文と前後文脈、作品・作者候補、既存の機械的証拠を、外部Agentが扱う構造化task/resultへ変換する。schema検証・cacheを追加できる。LLM API/Providerの利用や意味分類で原本を変更しない。I4-Aの決定的処理は外部Agent呼出しなしで利用できる。
+I4-BはI4-A immutable snapshotから、本文・ordinal順の前後文脈・機械的証拠を参照するfingerprint付き構造化taskを作る。外部Agentがwork belonging/post kindと理由・根拠参照を提出し、AAArchive core service/repositoryがschema、scope、fingerprintを検証してtaskごと一件のimmutable resultとして保存する。同条件のtask/resultは再利用する。原文は複製・更新せず、LLM API/Providerも呼び出さない。I4-Aの値とI4-B resultは別々に保持し、I5が使うresult集合は自動選択しない。詳細は[I4-B意味分類契約](i4b-semantic-classification-design.md)。
 
 ## 7. 実行方式
 

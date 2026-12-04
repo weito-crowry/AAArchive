@@ -50,9 +50,9 @@ ChatGPT等の外部Agentが探索を主導する。候補の絞込み、取得�
 
 I4-Aは実装済みの[exact trip作者識別・決定的snapshot契約](i4-author-classification-design.md)に従う。明示parse/runを受け、stable post ID、掲載逆参照、既存判断、証拠矛盾、unknown/heldを保持する。作者識別・掲載状態・暫定work membership・post kind・採否を分離する。実運用scopeでの隔離実証は[I4-A実証記録](i4a-yaruobook-isolated-proof.md)に示す。
 
-I4-Bでは外部Agentに渡す構造化分類task/result、結果schema検証、cache、必要な前後文脈を扱う。Provider/API選定は実利用要件が固まった段階に行い、自動呼出しや意味分類をI4-Aの決定的基盤へ混在させない。
+I4-Bは[外部Agent意味分類契約](i4b-semantic-classification-design.md)に従い、schema v5、I4-A snapshotに紐づくimmutable task/result、ordinal順の前後context、fingerprint再利用、resultのscope/evidence/schema検証を実装する。外部Agentが明示的にtaskを取得・提出し、AAArchiveはProvider/LLMを呼ばない。I4-A・原本を変更せず、I5のepisode/訂正・補足/採否/exportは先取りしない。
 
-I4-A受入は架空fixtureのidentity・重複掲載・観測競合・判断履歴・不正run検証、および隔離SQLite backupでの実作品集計。I4-B受入では同一作者の別作品、雑談、訂正、補足、読者投稿の分類taskを構造化し、曖昧/不正応答とcache再利用を検証する。
+I4-A受入は架空fixtureのidentity・重複掲載・観測競合・判断履歴・不正run検証、および隔離SQLite backupでの実作品集計。I4-B受入は架空fixtureで同作者別作品、対象chat/notice/setting/correction、reader、unknownを構造化resultとして保存し、不正scope/schema/evidence、atomic batch、task/result再利用、context/chunk、v4→v5保全を検証する。実作品workspaceのmigration・Agent分類result保存はレビュー/merge後に行う。
 
 ## 7. I5: 構成と修正
 

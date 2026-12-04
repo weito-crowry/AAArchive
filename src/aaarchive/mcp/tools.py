@@ -18,6 +18,21 @@ from aaarchive.classification.models import (
     WorkBelonging,
 )
 from aaarchive.classification.rules import RULES_VERSION
+from aaarchive.classification.semantic_models import SemanticContextPost, SemanticTaskDetail
+from aaarchive.classification.semantic_rubric import (
+    DEFAULT_AGENT_PROFILE,
+    RUBRIC_VERSION,
+    SEMANTIC_RUBRIC,
+    TASK_CONTRACT_VERSION,
+)
+from aaarchive.classification.semantic_service import (
+    MAX_CONTEXT_WINDOW,
+    MAX_RESULT_SUBMISSIONS,
+    MAX_TASK_GET_IDS,
+    MAX_TASK_INLINE_BODY_CHARS,
+    MAX_TASK_POST_IDS,
+    SemanticClassificationService,
+)
 from aaarchive.classification.service import ClassificationService
 from aaarchive.discovery.bulk_matching import (
     MAX_BULK_ARTICLE_PARSE_IDS,
@@ -107,7 +122,7 @@ class MCPToolset:
                 {
                     "name": "AAArchive",
                     "version": __version__,
-                    "schema_version": 4,
+                    "schema_version": 5,
                     "tools": [
                         "project_list",
                         "project_create",
@@ -133,6 +148,11 @@ class MCPToolset:
                         "classification_run_list",
                         "classification_posts",
                         "classification_post_get",
+                        "semantic_task_create",
+                        "semantic_tasks",
+                        "semantic_task_get",
+                        "semantic_results_submit",
+                        "semantic_results",
                     ],
                     "max_response_bytes": _MAX_RESPONSE_BYTES,
                     "body_opt_in": True,
@@ -170,6 +190,65 @@ class MCPToolset:
                         "acceptance_values": ["included", "excluded", "pending"],
                         "origin_values": ["deterministic", "model", "human", "default"],
                         "body_included": False,
+                    },
+                    "semantic_classification": {
+                        "rubric_version": RUBRIC_VERSION,
+                        "task_contract_version": TASK_CONTRACT_VERSION,
+                        "default_agent_profile": DEFAULT_AGENT_PROFILE,
+                        "task_post_ids_max": MAX_TASK_POST_IDS,
+                        "task_get_ids_max": MAX_TASK_GET_IDS,
+                        "result_submissions_max": MAX_RESULT_SUBMISSIONS,
+                        "context_window_each_side_min": 0,
+                        "context_window_each_side_max": MAX_CONTEXT_WINDOW,
+                        "context_window_default": 2,
+                        "semantic_task_get_body_chars_max": MAX_TASK_INLINE_BODY_CHARS,
+                        "semantic_task_get_response_bytes_max": _MAX_RESPONSE_BYTES,
+                        "page_max": 50,
+                        "task_filter_scope": {
+                            "actor_status": "I4-A snapshot",
+                            "listing_status": "I4-A snapshot",
+                            "work_belonging": "submitted semantic result",
+                            "post_kind": "submitted semantic result",
+                            "result_status": ["pending", "submitted"],
+                        },
+                        "work_belonging_values": ["target", "other_work", "unrelated", "unknown"],
+                        "post_kind_values": [
+                            "main",
+                            "title",
+                            "bonus",
+                            "correction",
+                            "setting",
+                            "notice",
+                            "chat",
+                            "reader",
+                            "unknown",
+                        ],
+                        "confidence_values": ["high", "medium", "low"],
+                        "result_required_fields": [
+                            "task_id",
+                            "task_fingerprint",
+                            "work_belonging",
+                            "work_reason",
+                            "post_kind",
+                            "kind_reason",
+                            "evidence_refs",
+                            "actor_label",
+                            "agent_profile",
+                        ],
+                        "result_optional_fields": [
+                            "confidence",
+                            "hold_reason",
+                            "provider",
+                            "model",
+                        ],
+                        "evidence_reference_fields": [
+                            "parse_id",
+                            "ordinal",
+                            "post_observation_id",
+                        ],
+                        "rubric": SEMANTIC_RUBRIC,
+                        "result_immutable": True,
+                        "body_in_tasks_list": False,
                     },
                     "workspace_roots": self.registry.roots_for_tools(),
                 }
@@ -706,6 +785,126 @@ class MCPToolset:
             )
             return _render(asdict(result))
 
+        @register_tool("Create or reuse semantic classification tasks from explicit I4-A post IDs.")
+        def semantic_task_create(
+            project_id: str,
+            classification_run_id: int,
+            classification_post_ids: list[int],
+            context_window: int = 2,
+            agent_profile: str = DEFAULT_AGENT_PROFILE,
+        ) -> str:
+            service = SemanticClassificationService(self.registry.get(project_id).workspace)
+            receipts = service.create_tasks(
+                classification_run_id=classification_run_id,
+                classification_post_ids=tuple(classification_post_ids),
+                context_window=context_window,
+                agent_profile=agent_profile,
+            )
+            return _render({"items": [asdict(item) for item in receipts]})
+
+        @register_tool(
+            "List semantic tasks; actor/listing filters use I4-A and work/kind filters use results."
+        )
+        def semantic_tasks(
+            project_id: str,
+            classification_run_id: int,
+            limit: int = 50,
+            offset: int = 0,
+            actor_status: str | None = None,
+            listing_status: str | None = None,
+            work_belonging: str | None = None,
+            post_kind: str | None = None,
+            result_status: str | None = None,
+        ) -> str:
+            _validate_page(limit, offset, maximum=50)
+            page = SemanticClassificationService(
+                self.registry.get(project_id).workspace
+            ).list_tasks(
+                classification_run_id,
+                limit=limit,
+                offset=offset,
+                actor_status=actor_status,
+                listing_status=listing_status,
+                work_belonging=work_belonging,
+                post_kind=post_kind,
+                result_status=result_status,
+            )
+            return _render_bounded_page(page.total, page.limit, page.offset, page.items)
+
+        @register_tool(
+            "Get task evidence and bounded context bodies; use parsed_get references for more."
+        )
+        def semantic_task_get(
+            project_id: str,
+            classification_run_id: int,
+            semantic_task_ids: list[int],
+            limit: int = 10,
+            offset: int = 0,
+            body_offset: int = 0,
+            body_chars: int = 1_000,
+        ) -> str:
+            _validate_page(limit, offset, maximum=MAX_TASK_GET_IDS)
+            _validate_semantic_body_window(body_offset, body_chars)
+            _validate_semantic_task_ids(semantic_task_ids)
+            selected_ids = tuple(semantic_task_ids[offset : offset + limit])
+            service = SemanticClassificationService(self.registry.get(project_id).workspace)
+            details = (
+                service.get_tasks(
+                    classification_run_id,
+                    selected_ids,
+                    body_offset=body_offset,
+                    body_chars=body_chars,
+                )
+                if selected_ids
+                else ()
+            )
+            return _semantic_task_page(
+                details,
+                total=len(semantic_task_ids),
+                project_id=project_id,
+                limit=limit,
+                offset=offset,
+                body_offset=body_offset,
+                body_chars=body_chars,
+            )
+
+        @register_tool(
+            "Validate and immutably save a batch of structured semantic results for one run."
+        )
+        def semantic_results_submit(
+            project_id: str,
+            classification_run_id: int,
+            results: list[dict[str, Any]],
+        ) -> str:
+            receipts = SemanticClassificationService(
+                self.registry.get(project_id).workspace
+            ).submit_results(
+                classification_run_id=classification_run_id,
+                results=tuple(results),
+            )
+            return _render({"items": [asdict(item) for item in receipts]})
+
+        @register_tool("List saved semantic results for one run or explicit task/result IDs.")
+        def semantic_results(
+            project_id: str,
+            classification_run_id: int,
+            task_id: int | None = None,
+            result_id: int | None = None,
+            limit: int = 50,
+            offset: int = 0,
+        ) -> str:
+            _validate_page(limit, offset, maximum=50)
+            page = SemanticClassificationService(
+                self.registry.get(project_id).workspace
+            ).list_results(
+                classification_run_id,
+                task_id=task_id,
+                result_id=result_id,
+                limit=limit,
+                offset=offset,
+            )
+            return _render_bounded_page(page.total, page.limit, page.offset, page.items)
+
         return server
 
     def _acquisition_service(self, workspace: Workspace) -> AcquisitionService:
@@ -740,9 +939,218 @@ def _page_payload(total: int, limit: int, offset: int, items: Iterable[Any]) -> 
     }
 
 
+def _render_bounded_page(total: int, limit: int, offset: int, items: Iterable[Any]) -> str:
+    materialized = list(items)
+    if not materialized:
+        return _render(_page_payload(total, limit, offset, materialized))
+    for count in range(len(materialized), 0, -1):
+        payload = {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "returned": count,
+            "next_offset": offset + count if offset + count < total else None,
+            "items": [asdict(item) for item in materialized[:count]],
+        }
+        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        if len(serialized.encode("utf-8")) <= _MAX_RESPONSE_BYTES:
+            return serialized
+    return json.dumps(
+        {
+            "status": "response_limited",
+            "max_response_bytes": _MAX_RESPONSE_BYTES,
+            "total": total,
+            "offset": offset,
+            "next_offset": offset,
+            "message": "One result exceeds the response limit.",
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
 def _next_offset(offset: int, limit: int, returned: int, total: int) -> int | None:
     next_offset = offset + returned
     return next_offset if returned == limit and next_offset < total else None
+
+
+def _validate_semantic_body_window(body_offset: int, body_chars: int) -> None:
+    if (
+        not isinstance(body_offset, int)
+        or isinstance(body_offset, bool)
+        or body_offset < 0
+        or not isinstance(body_chars, int)
+        or isinstance(body_chars, bool)
+        or not 0 <= body_chars <= MAX_TASK_INLINE_BODY_CHARS
+    ):
+        raise InputValidationError(
+            "body_offset must be non-negative and body_chars must be "
+            f"0-{MAX_TASK_INLINE_BODY_CHARS}"
+        )
+
+
+def _validate_semantic_task_ids(task_ids: list[int]) -> None:
+    if not task_ids or len(task_ids) > MAX_TASK_GET_IDS:
+        raise InputValidationError(f"semantic_task_ids requires 1-{MAX_TASK_GET_IDS} IDs")
+    if any(
+        not isinstance(task_id, int) or isinstance(task_id, bool) or task_id < 1
+        for task_id in task_ids
+    ):
+        raise InputValidationError("semantic task IDs must be positive integers")
+    if len(set(task_ids)) != len(task_ids):
+        raise InputValidationError("semantic task IDs must be unique")
+
+
+def _semantic_task_page(
+    details: tuple[SemanticTaskDetail, ...],
+    *,
+    total: int,
+    project_id: str,
+    limit: int,
+    offset: int,
+    body_offset: int,
+    body_chars: int,
+) -> str:
+    page_count = min(limit, max(total - offset, 0))
+    for count in range(page_count, 0, -1):
+        selected = details[:count]
+        for chunk_chars in _body_char_limits(body_chars):
+            payload = {
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "returned": count,
+                "next_offset": _next_offset(offset, count, count, total),
+                "body_offset": body_offset,
+                "body_chars_per_context": chunk_chars,
+                "max_response_bytes": _MAX_RESPONSE_BYTES,
+                "items": [
+                    _semantic_task_payload(
+                        detail,
+                        project_id=project_id,
+                        body_chars=chunk_chars,
+                    )
+                    for detail in selected
+                ],
+            }
+            serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            if len(serialized.encode("utf-8")) <= _MAX_RESPONSE_BYTES:
+                return serialized
+    if page_count == 0:
+        payload = {
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "returned": 0,
+            "next_offset": None,
+            "body_offset": body_offset,
+            "body_chars_per_context": body_chars,
+            "max_response_bytes": _MAX_RESPONSE_BYTES,
+            "items": [],
+        }
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(
+        {
+            "status": "response_limited",
+            "max_response_bytes": _MAX_RESPONSE_BYTES,
+            "total": total,
+            "offset": offset,
+            "next_offset": offset,
+            "message": "Task evidence exceeds the response limit even without inline body chunks.",
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _body_char_limits(requested: int) -> Iterable[int]:
+    current = requested
+    yield current
+    while current > 0:
+        current //= 2
+        yield current
+
+
+def _semantic_task_payload(
+    detail: SemanticTaskDetail,
+    *,
+    project_id: str,
+    body_chars: int,
+) -> dict[str, object]:
+    return {
+        "id": detail.id,
+        "classification_run_id": detail.classification_run_id,
+        "classification_post_id": detail.classification_post_id,
+        "task_fingerprint": detail.task_fingerprint,
+        "agent_profile": detail.agent_profile,
+        "rubric_version": detail.rubric_version,
+        "task_contract_version": detail.task_contract_version,
+        "context_window": detail.context_window,
+        "input": detail.input,
+        "context": [
+            _semantic_context_payload(
+                context,
+                project_id=project_id,
+                body_chars=body_chars,
+            )
+            for context in detail.context
+        ],
+        "has_result": detail.has_result,
+        "result_id": detail.result_id,
+        "created_at": detail.created_at,
+    }
+
+
+def _semantic_context_payload(
+    context: SemanticContextPost,
+    *,
+    project_id: str,
+    body_chars: int,
+) -> dict[str, object]:
+    start = context.body_offset
+    loaded_end = start + len(context.body)
+    end = min(start + body_chars, loaded_end, context.body_char_count)
+    returned_chars = end - start
+    complete = end >= context.body_char_count
+    parsed_get: dict[str, object] = {
+        "project_id": project_id,
+        "parse_id": context.parse_id,
+        "offset": context.ordinal - 1,
+        "limit": 1,
+        "include_body": True,
+        "body_offset": start,
+        "body_chars": min(_MAX_BODY_CHARS, max(1, body_chars)),
+    }
+    next_parsed_get = None
+    if not complete:
+        next_parsed_get = {
+            **parsed_get,
+            "body_offset": end if body_chars > 0 else start,
+            "body_chars": _MAX_BODY_CHARS,
+        }
+    return {
+        "position": context.position,
+        "relation": context.relation,
+        "parse_id": context.parse_id,
+        "post_observation_id": context.post_observation_id,
+        "ordinal": context.ordinal,
+        "original_number": context.original_number,
+        "body_state": context.body_state,
+        "body_sha256": context.body_sha256,
+        "body_utf8_bytes": context.body_utf8_bytes,
+        "body_char_count": context.body_char_count,
+        "metadata": context.metadata,
+        "body": context.body[:returned_chars],
+        "body_chunk": {
+            "offset": start,
+            "returned_chars": returned_chars,
+            "total_chars": context.body_char_count,
+            "next_offset": end if not complete else None,
+            "complete": complete,
+        },
+        "parsed_get_reference": parsed_get,
+        "next_parsed_get_reference": next_parsed_get,
+    }
 
 
 def _candidate_payload(candidate: Any) -> dict[str, Any]:

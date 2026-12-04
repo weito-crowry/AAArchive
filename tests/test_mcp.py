@@ -2,6 +2,7 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import patch
 
 import httpx
 import httpx2
@@ -26,7 +27,7 @@ _PARTIAL_THREAD_URL = "https://jbbs.shitaraba.net/bbs/read.cgi/otaku/12368/17000
 _UNKNOWN_URL = "https://example.com/unknown"
 _FAILED_URL = "https://example.com/not-found"
 _TOKEN = "test-token-with-enough-randomness"
-_BODY = "A" * 18_000 + " distinct fictional AA source passage."
+_BODY = "あ" * 18_000 + " distinct fictional AA source passage."
 
 
 def test_mcp_client_acquires_parses_searches_matches_and_records_decision(
@@ -150,9 +151,22 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 "classification_run_list",
                 "classification_posts",
                 "classification_post_get",
+                "semantic_task_create",
+                "semantic_tasks",
+                "semantic_task_get",
+                "semantic_results_submit",
+                "semantic_results",
             } <= tool_names
-            assert len(tool_names) == 25
+            assert len(tool_names) == 30
             described = _decode(await client.call_tool("describe", {}))
+            assert described["schema_version"] == 5
+            assert described["semantic_classification"]["rubric_version"] == (
+                "i4b-semantic-classification-1"
+            )
+            assert described["semantic_classification"]["task_get_ids_max"] == 10
+            assert described["semantic_classification"]["task_filter_scope"]["actor_status"] == (
+                "I4-A snapshot"
+            )
             assert described["match_articles_limits"] == {
                 "article_parse_ids_max": 10,
                 "thread_parse_ids_max": 50,
@@ -286,7 +300,7 @@ async def _exercise_mcp(tmp_path: Path) -> None:
             )
             assert search["total"] == 1
             assert search["items"][0]["parse_id"] == thread_parse_id
-            assert search["items"][0]["body_sample"].startswith("A")
+            assert search["items"][0]["body_sample"].startswith("あ")
             listed_parse_search = _decode(
                 await client.call_tool(
                     "search_posts",
@@ -494,6 +508,225 @@ async def _exercise_mcp(tmp_path: Path) -> None:
             assert (
                 len(json.dumps(classified_detail, ensure_ascii=False).encode("utf-8")) < 60 * 1024
             )
+
+            task_args = {
+                "project_id": project_id,
+                "classification_run_id": classification["id"],
+                "classification_post_ids": [classified_post["id"]],
+            }
+            created_tasks = _decode(await client.call_tool("semantic_task_create", task_args))
+            task = created_tasks["items"][0]
+            assert task["reused"] is False
+            variant = _decode(
+                await client.call_tool(
+                    "semantic_task_create",
+                    {**task_args, "context_window": 1},
+                )
+            )["items"][0]
+            assert variant["id"] != task["id"]
+            reused = _decode(await client.call_tool("semantic_task_create", task_args))["items"][0]
+            assert reused["id"] == task["id"]
+            assert reused["reused"] is True
+
+            task_ids = [task["id"], variant["id"]]
+            task_page = _decode(
+                await client.call_tool(
+                    "semantic_task_get",
+                    {
+                        "project_id": project_id,
+                        "classification_run_id": classification["id"],
+                        "semantic_task_ids": task_ids,
+                        "limit": 1,
+                        "offset": 0,
+                        "body_chars": 1_000,
+                    },
+                )
+            )
+            assert task_page["returned"] == 1
+            assert task_page["next_offset"] == 1
+            task_payload = task_page["items"][0]
+            target_context = next(
+                item for item in task_payload["context"] if item["relation"] == "target"
+            )
+            assert len(task_payload["context"]) == 1
+            assert target_context["body"] == _BODY[:1_000]
+            assert target_context["body_utf8_bytes"] == len(_BODY.encode("utf-8"))
+            assert target_context["body_chunk"] == {
+                "offset": 0,
+                "returned_chars": 1_000,
+                "total_chars": len(_BODY),
+                "next_offset": 1_000,
+                "complete": False,
+            }
+            next_ref = target_context["next_parsed_get_reference"]
+            assert next_ref["parse_id"] == thread_parse_id
+            assert next_ref["offset"] == target_context["ordinal"] - 1
+            assert next_ref["limit"] == 1
+            assert next_ref["body_offset"] == 1_000
+            assert len(json.dumps(task_page, ensure_ascii=False).encode("utf-8")) <= 60 * 1024
+
+            body_parts = [target_context["body"]]
+            chunk_offset = target_context["body_chunk"]["next_offset"]
+            final_chunk: dict[str, Any] = target_context["body_chunk"]
+            while chunk_offset is not None:
+                chunk_page = _decode(
+                    await client.call_tool(
+                        "semantic_task_get",
+                        {
+                            "project_id": project_id,
+                            "classification_run_id": classification["id"],
+                            "semantic_task_ids": [task["id"]],
+                            "body_offset": chunk_offset,
+                            "body_chars": 1_000,
+                        },
+                    )
+                )
+                chunk_context = chunk_page["items"][0]["context"][0]
+                final_chunk = chunk_context["body_chunk"]
+                returned_body = chunk_context["body"]
+                assert final_chunk["offset"] == chunk_offset
+                assert final_chunk["returned_chars"] == len(returned_body)
+                assert returned_body == _BODY[chunk_offset : chunk_offset + len(returned_body)]
+                body_parts.append(returned_body)
+                chunk_offset = final_chunk["next_offset"]
+            assert "".join(body_parts) == _BODY
+            assert final_chunk["complete"] is True
+            assert final_chunk["next_offset"] is None
+
+            zero_body_page = _decode(
+                await client.call_tool(
+                    "semantic_task_get",
+                    {
+                        "project_id": project_id,
+                        "classification_run_id": classification["id"],
+                        "semantic_task_ids": [task["id"]],
+                        "body_offset": 1_000,
+                        "body_chars": 0,
+                    },
+                )
+            )
+            zero_body_context = zero_body_page["items"][0]["context"][0]
+            assert zero_body_context["body"] == ""
+            assert zero_body_context["body_chunk"] == {
+                "offset": 1_000,
+                "returned_chars": 0,
+                "total_chars": len(_BODY),
+                "next_offset": 1_000,
+                "complete": False,
+            }
+            assert zero_body_context["next_parsed_get_reference"]["body_offset"] == 1_000
+
+            with patch("aaarchive.mcp.tools._MAX_RESPONSE_BYTES", 6 * 1024):
+                size_limited_page = _decode(
+                    await client.call_tool(
+                        "semantic_task_get",
+                        {
+                            "project_id": project_id,
+                            "classification_run_id": classification["id"],
+                            "semantic_task_ids": [task["id"]],
+                            "limit": 1,
+                            "body_chars": 1_000,
+                        },
+                    )
+                )
+            assert size_limited_page["body_chars_per_context"] < 1_000
+            assert size_limited_page["body_chars_per_context"] > 0
+            assert size_limited_page["returned"] == 1
+            assert size_limited_page["max_response_bytes"] == 6 * 1024
+            compact_page = json.dumps(size_limited_page, ensure_ascii=False, separators=(",", ":"))
+            assert len(compact_page.encode("utf-8")) <= 6 * 1024
+            for size_limited_task in size_limited_page["items"]:
+                size_limited_context = size_limited_task["context"][0]
+                size_limited_body = size_limited_context["body"]
+                size_limited_chunk = size_limited_context["body_chunk"]
+                assert size_limited_body == _BODY[: len(size_limited_body)]
+                assert size_limited_chunk["offset"] == 0
+                assert size_limited_chunk["returned_chars"] == len(size_limited_body)
+                assert size_limited_chunk["total_chars"] == len(_BODY)
+                assert size_limited_chunk["next_offset"] == len(size_limited_body)
+                assert size_limited_chunk["complete"] is False
+
+            second_task_page = _decode(
+                await client.call_tool(
+                    "semantic_task_get",
+                    {
+                        "project_id": project_id,
+                        "classification_run_id": classification["id"],
+                        "semantic_task_ids": task_ids,
+                        "limit": 1,
+                        "offset": 1,
+                        "body_chars": 0,
+                    },
+                )
+            )
+            assert second_task_page["items"][0]["id"] == variant["id"]
+            assert second_task_page["items"][0]["context"][0]["body"] == ""
+
+            continuation = _decode(await client.call_tool("parsed_get", next_ref))
+            continuation_body = continuation["page"]["posts"][0]["body"]
+            assert continuation_body == _BODY[1_000 : 1_000 + len(continuation_body)]
+            assert continuation["body_chunk"]["offset"] == 1_000
+            target_ref = {
+                "parse_id": target_context["parse_id"],
+                "ordinal": target_context["ordinal"],
+                "post_observation_id": target_context["post_observation_id"],
+            }
+            result_payload = {
+                "task_id": task["id"],
+                "task_fingerprint": task["task_fingerprint"],
+                "work_belonging": "target",
+                "work_reason": "Fixture context describes the target work.",
+                "post_kind": "main",
+                "kind_reason": "The post contains the fictional story passage.",
+                "evidence_refs": [target_ref],
+                "actor_label": "fixture-agent",
+                "agent_profile": "external-agent-v1",
+            }
+            first_submit = _decode(
+                await client.call_tool(
+                    "semantic_results_submit",
+                    {
+                        "project_id": project_id,
+                        "classification_run_id": classification["id"],
+                        "results": [result_payload],
+                    },
+                )
+            )["items"][0]
+            repeated_submit = _decode(
+                await client.call_tool(
+                    "semantic_results_submit",
+                    {
+                        "project_id": project_id,
+                        "classification_run_id": classification["id"],
+                        "results": [result_payload],
+                    },
+                )
+            )["items"][0]
+            assert first_submit["id"] == repeated_submit["id"]
+            assert repeated_submit["reused"] is True
+            task_status = _decode(
+                await client.call_tool(
+                    "semantic_tasks",
+                    {
+                        "project_id": project_id,
+                        "classification_run_id": classification["id"],
+                        "result_status": "submitted",
+                    },
+                )
+            )
+            assert task_status["total"] == 1
+            result_readback = _decode(
+                await client.call_tool(
+                    "semantic_results",
+                    {
+                        "project_id": project_id,
+                        "classification_run_id": classification["id"],
+                        "task_id": task["id"],
+                    },
+                )
+            )
+            assert result_readback["total"] == 1
+            assert result_readback["items"][0]["work_belonging"] == "target"
 
             body_page = _decode(
                 await client.call_tool(
