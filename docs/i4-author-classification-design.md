@@ -2,6 +2,8 @@
 
 状態: 実装契約。2026-12-04に依頼されたI4-A範囲を定める。既存のI3・データモデル・アーキテクチャを引き継ぎ、I4-B/I5の範囲を含めない。
 
+この文書のschema v4はI4-A導入時のmigration契約を示す。I4-Bのschema v5は既存I4-Aテーブルを保全したままsemantic task/result表を追加し、現行schemaをv5とする。
+
 ## 意図と成果
 
 既存のI2原作投稿観測とI3のMatchRun/MatchCandidate/MatchDecisionを再利用し、明示された記事parse・照合run・原作thread parse・作者identityから、決定的で再利用可能な投稿分類snapshotを作る。入力と規則のfingerprintが同じ場合は既存runを返し、異なる入力は新しいsnapshotとして残す。

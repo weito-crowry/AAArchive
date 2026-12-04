@@ -1,6 +1,6 @@
 # データモデル・入出力仕様
 
-状態: DRAFT / 論理モデル初版。I4-Aで使うschema v4の物理実装は存在するが、この文書は他の未実装領域を含む論理モデルであり、全体の承認状態を表さない。
+状態: DRAFT / 論理モデル初版。I4-A schema v4とI4-B schema v5の物理実装は追加済み。この文書は他の未実装領域も含み、全体の承認状態を表さない。
 
 ## 1. 正本と派生情報
 
@@ -10,8 +10,9 @@
 | 原作の投稿 | 原本参照つき解析レコード | 原本から再解析、解析版を識別 |
 | まとめの掲載情報 | 取得したまとめ記事＋解析レコード | 原作の代替正本ではない |
 | 照合・作者識別 | I3判断とI4-A snapshot | 新証拠で候補更新。I4-AはI3判断を変更しない |
-| 作品所属・話構成・手動修正 | SQLiteの整理・編集記録 | 自動候補と手動修正を分離 |
-| 全文検索、fingerprint、モデルcache | 派生索引・cache | 再構築可能 |
+| Agent意味分類 | I4-B immutable task/result | I4-Aと原本を変更せず、別profile/rubric/contextを保持 |
+| 作品構成・手動修正 | SQLiteのI5整理・編集記録 | 自動候補と手動修正を分離 |
+| 全文検索、fingerprint | 派生索引・fingerprint | 再構築可能 |
 | JSON/HTML等 | 確定した入力集合からの出力 | 再生成可能 |
 
 原本と編集済み作品データの正本は目的が異なる。JSONは外部出力や構造化操作入力として用い、工程ごとの編集済みJSONを並列正本にしない。SQLiteの喪失時、原本から解析情報は再構築できるが、人間の編集判断は別途バックアップがなければ復元できない。
@@ -68,6 +69,12 @@ I1 raw artifact、I2 parse observation、I3 match candidate/decisionは正本の
 作者判定は指定されたexact trip aliasのみで行い、UIDだけでは作者を確定しない。stable post IDで複数観測をまとめ、記事ごとの掲載行は別々に保持する。観測間のtrip/本文等の矛盾、match evidence不整合、複数matched候補、判断との矛盾はunknown/heldとして根拠と参照を保存する。
 
 actor、listing、work membership、post kind、acceptanceは独立した状態・origin・reasonを持つ。掲載されたtarget author投稿は`work=target`の根拠付き暫定対応になるが、mainとは分類しない。未掲載作者投稿のwork/kind/acceptanceはunknown/unknown/pendingとする。article coverageがcompleteで、指定された全article parseがsucceededし、矛盾候補がない場合だけ`not_listed`を確定できる。partial parseが残る場合は抽出漏れを考慮しlistingをunknownにする。snapshotは既存I3の採用・棄却・保留判断を代替せず、同一fingerprintのrunを再利用する。
+
+### I4-B schema v5のsemantic task/result
+
+schema v5はI4-Aのclassification run/postを変更せず、`semantic_tasks`、`semantic_task_context`、`semantic_results`を追加する。taskは明示post単位でI4-A snapshot fingerprint、代表観測、ordinal前後context、body digest、window、rubric、Agent profileを識別する。task DBには原本文をコピーせず、既存観測を参照する。取得時に参照本文digestを再検証する。
+
+resultはtaskごと1件のimmutable分類としてwork belongingとpost kind、それぞれの理由、task内 evidence refs、confidence/hold、Agent provenanceを保持する。I4-Aのactor/listing/work/kind/acceptance値とは並存し、I4-Aへ反映しない。task未提出と、unknownを含むresult提出済み状態は別に扱う。同条件はfingerprintで再利用し、異なるresultを同一taskへ上書きしない。I5は利用するresult集合を明示選択する。詳細は[I4-B意味分類契約](i4b-semantic-classification-design.md)。
 
 ## 4. 識別・順序
 

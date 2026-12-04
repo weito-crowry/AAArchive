@@ -8,7 +8,7 @@ from typing import Final
 
 from aaarchive.errors import UnsupportedSchemaError
 
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 BUSY_TIMEOUT_MS: Final = 5_000
 
 _SCHEMA_V1_STATEMENTS: Final[tuple[str, ...]] = (
@@ -468,6 +468,91 @@ _V4_TABLE_STATEMENTS: Final[tuple[str, ...]] = (
     )""",
 )
 
+_V5_TABLE_STATEMENTS: Final[tuple[str, ...]] = (
+    """CREATE TABLE semantic_tasks (
+        id INTEGER PRIMARY KEY,
+        classification_run_id INTEGER NOT NULL
+            REFERENCES classification_runs(id) ON DELETE CASCADE,
+        classification_post_id INTEGER NOT NULL
+            REFERENCES post_classifications(id) ON DELETE CASCADE,
+        task_fingerprint TEXT NOT NULL UNIQUE CHECK (
+            length(task_fingerprint) = 64 AND task_fingerprint NOT GLOB '*[^0-9a-f]*'
+        ),
+        agent_profile TEXT NOT NULL CHECK (length(trim(agent_profile)) BETWEEN 1 AND 120),
+        rubric_version TEXT NOT NULL,
+        task_contract_version TEXT NOT NULL,
+        context_window INTEGER NOT NULL CHECK (context_window BETWEEN 0 AND 5),
+        input_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (classification_run_id, classification_post_id, task_fingerprint)
+    )""",
+    """CREATE TABLE semantic_task_context (
+        semantic_task_id INTEGER NOT NULL REFERENCES semantic_tasks(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 10),
+        relation TEXT NOT NULL CHECK (relation IN ('before', 'target', 'after')),
+        parse_id INTEGER NOT NULL REFERENCES parse_records(id),
+        post_observation_id INTEGER NOT NULL REFERENCES post_observations(id),
+        post_ordinal INTEGER NOT NULL CHECK (post_ordinal > 0),
+        original_number INTEGER,
+        body_state TEXT NOT NULL,
+        body_sha256 TEXT NOT NULL CHECK (
+            length(body_sha256) = 64 AND body_sha256 NOT GLOB '*[^0-9a-f]*'
+        ),
+        body_utf8_bytes INTEGER NOT NULL CHECK (body_utf8_bytes >= 0),
+        body_char_count INTEGER NOT NULL CHECK (body_char_count >= 0),
+        metadata_json TEXT NOT NULL,
+        PRIMARY KEY (semantic_task_id, position),
+        UNIQUE (semantic_task_id, post_observation_id)
+    )""",
+    """CREATE TABLE semantic_results (
+        id INTEGER PRIMARY KEY,
+        semantic_task_id INTEGER NOT NULL UNIQUE
+            REFERENCES semantic_tasks(id) ON DELETE CASCADE,
+        task_fingerprint TEXT NOT NULL,
+        result_fingerprint TEXT NOT NULL UNIQUE CHECK (
+            length(result_fingerprint) = 64 AND result_fingerprint NOT GLOB '*[^0-9a-f]*'
+        ),
+        work_belonging TEXT NOT NULL CHECK (
+            work_belonging IN ('target', 'other_work', 'unrelated', 'unknown')
+        ),
+        work_reason TEXT NOT NULL CHECK (length(trim(work_reason)) BETWEEN 1 AND 1000),
+        post_kind TEXT NOT NULL CHECK (
+            post_kind IN (
+                'main', 'title', 'bonus', 'correction', 'setting', 'notice', 'chat', 'reader',
+                'unknown'
+            )
+        ),
+        kind_reason TEXT NOT NULL CHECK (length(trim(kind_reason)) BETWEEN 1 AND 1000),
+        evidence_refs_json TEXT NOT NULL,
+        confidence TEXT CHECK (confidence IS NULL OR confidence IN ('high', 'medium', 'low')),
+        hold_reason TEXT,
+        actor_label TEXT NOT NULL CHECK (length(trim(actor_label)) BETWEEN 1 AND 120),
+        agent_profile TEXT NOT NULL CHECK (length(trim(agent_profile)) BETWEEN 1 AND 120),
+        provider TEXT,
+        model TEXT,
+        rubric_version TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""",
+    """CREATE TRIGGER semantic_tasks_immutable_update
+        BEFORE UPDATE ON semantic_tasks
+        BEGIN SELECT RAISE(ABORT, 'semantic tasks are immutable'); END""",
+    """CREATE TRIGGER semantic_tasks_immutable_delete
+        BEFORE DELETE ON semantic_tasks
+        BEGIN SELECT RAISE(ABORT, 'semantic tasks are immutable'); END""",
+    """CREATE TRIGGER semantic_task_context_immutable_update
+        BEFORE UPDATE ON semantic_task_context
+        BEGIN SELECT RAISE(ABORT, 'semantic task context is immutable'); END""",
+    """CREATE TRIGGER semantic_task_context_immutable_delete
+        BEFORE DELETE ON semantic_task_context
+        BEGIN SELECT RAISE(ABORT, 'semantic task context is immutable'); END""",
+    """CREATE TRIGGER semantic_results_immutable_update
+        BEFORE UPDATE ON semantic_results
+        BEGIN SELECT RAISE(ABORT, 'semantic results are immutable'); END""",
+    """CREATE TRIGGER semantic_results_immutable_delete
+        BEFORE DELETE ON semantic_results
+        BEGIN SELECT RAISE(ABORT, 'semantic results are immutable'); END""",
+)
+
 _V1_REQUIRED_COLUMNS: Final[dict[str, frozenset[str]]] = {
     "projects": frozenset({"id", "name", "created_at"}),
     "source_seeds": frozenset({"id", "project_id", "url", "kind", "created_at"}),
@@ -789,6 +874,60 @@ _V4_REQUIRED_COLUMNS: Final[dict[str, frozenset[str]]] = {
     ),
 }
 _V4_TABLE_NAMES: Final[frozenset[str]] = frozenset(_V4_REQUIRED_COLUMNS)
+_V5_REQUIRED_COLUMNS: Final[dict[str, frozenset[str]]] = {
+    "semantic_tasks": frozenset(
+        {
+            "id",
+            "classification_run_id",
+            "classification_post_id",
+            "task_fingerprint",
+            "agent_profile",
+            "rubric_version",
+            "task_contract_version",
+            "context_window",
+            "input_json",
+            "created_at",
+        }
+    ),
+    "semantic_task_context": frozenset(
+        {
+            "semantic_task_id",
+            "position",
+            "relation",
+            "parse_id",
+            "post_observation_id",
+            "post_ordinal",
+            "original_number",
+            "body_state",
+            "body_sha256",
+            "body_utf8_bytes",
+            "body_char_count",
+            "metadata_json",
+        }
+    ),
+    "semantic_results": frozenset(
+        {
+            "id",
+            "semantic_task_id",
+            "task_fingerprint",
+            "result_fingerprint",
+            "work_belonging",
+            "work_reason",
+            "post_kind",
+            "kind_reason",
+            "evidence_refs_json",
+            "confidence",
+            "hold_reason",
+            "actor_label",
+            "agent_profile",
+            "provider",
+            "model",
+            "rubric_version",
+            "created_at",
+        }
+    ),
+}
+_V5_TABLE_NAMES: Final[frozenset[str]] = frozenset(_V5_REQUIRED_COLUMNS)
 
 
 @contextmanager
@@ -807,7 +946,7 @@ def connect_database(path: Path) -> Iterator[sqlite3.Connection]:
 def create_schema(
     connection: sqlite3.Connection, project_id: str, name: str, created_at: str
 ) -> None:
-    """空のversion 0 databaseをv4と作品1件で初期化する。"""
+    """空のversion 0 databaseをv5と作品1件で初期化する。"""
     try:
         connection.execute("BEGIN IMMEDIATE")
         for statement in _SCHEMA_V1_STATEMENTS:
@@ -815,6 +954,7 @@ def create_schema(
         _create_v2_tables(connection)
         _create_v3_tables(connection)
         _create_v4_tables(connection)
+        _create_v5_tables(connection)
         connection.execute(
             "INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)",
             (project_id, name, created_at),
@@ -827,15 +967,16 @@ def create_schema(
 
 
 def migrate_schema(connection: sqlite3.Connection) -> bool:
-    """既知のv1/v2/v3をv4へ一transactionで明示移行する。"""
+    """既知のschemaを最新versionへ一transactionで明示移行する。"""
     version_row = connection.execute("PRAGMA user_version").fetchone()
     version = int(version_row[0]) if version_row is not None else 0
     if version == SCHEMA_VERSION:
         ensure_supported_schema(connection)
         return False
-    if version not in {1, 2, 3}:
+    if version not in {1, 2, 3, 4}:
         raise UnsupportedSchemaError(
-            f"unsupported workspace schema version {version}; expected 1, 2, 3, or {SCHEMA_VERSION}"
+            "unsupported workspace schema version "
+            f"{version}; expected 1, 2, 3, 4, or {SCHEMA_VERSION}"
         )
     try:
         connection.execute("BEGIN IMMEDIATE")
@@ -850,16 +991,28 @@ def migrate_schema(connection: sqlite3.Connection) -> bool:
                 "v2",
             )
             _create_v3_tables(connection)
-        else:
+        elif version == 3:
             _validate_schema(
                 connection,
                 _V1_TABLE_NAMES | _V2_TABLE_NAMES | _V3_TABLE_NAMES,
                 _V1_REQUIRED_COLUMNS | _V2_REQUIRED_COLUMNS | _V3_REQUIRED_COLUMNS,
                 "v3",
             )
+        else:
+            _validate_schema(
+                connection,
+                _V1_TABLE_NAMES | _V2_TABLE_NAMES | _V3_TABLE_NAMES | _V4_TABLE_NAMES,
+                _V1_REQUIRED_COLUMNS
+                | _V2_REQUIRED_COLUMNS
+                | _V3_REQUIRED_COLUMNS
+                | _V4_REQUIRED_COLUMNS,
+                "v4",
+            )
         if version == 1:
             _create_v3_tables(connection)
-        _create_v4_tables(connection)
+        if version <= 3:
+            _create_v4_tables(connection)
+        _create_v5_tables(connection)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.commit()
     except Exception:
@@ -878,9 +1031,13 @@ def ensure_supported_schema(connection: sqlite3.Connection) -> None:
         )
     _validate_schema(
         connection,
-        _V1_TABLE_NAMES | _V2_TABLE_NAMES | _V3_TABLE_NAMES | _V4_TABLE_NAMES,
-        _V1_REQUIRED_COLUMNS | _V2_REQUIRED_COLUMNS | _V3_REQUIRED_COLUMNS | _V4_REQUIRED_COLUMNS,
-        "v4",
+        _V1_TABLE_NAMES | _V2_TABLE_NAMES | _V3_TABLE_NAMES | _V4_TABLE_NAMES | _V5_TABLE_NAMES,
+        _V1_REQUIRED_COLUMNS
+        | _V2_REQUIRED_COLUMNS
+        | _V3_REQUIRED_COLUMNS
+        | _V4_REQUIRED_COLUMNS
+        | _V5_REQUIRED_COLUMNS,
+        "v5",
     )
 
 
@@ -946,6 +1103,22 @@ def _create_v4_tables(connection: sqlite3.Connection) -> None:
     connection.execute(
         "CREATE INDEX idx_classification_listed_candidates_candidate "
         "ON classification_listed_candidates(match_candidate_id)"
+    )
+
+
+def _create_v5_tables(connection: sqlite3.Connection) -> None:
+    for statement in _V5_TABLE_STATEMENTS:
+        connection.execute(statement)
+    connection.execute(
+        "CREATE INDEX idx_semantic_tasks_run_id ON semantic_tasks(classification_run_id, id)"
+    )
+    connection.execute(
+        "CREATE INDEX idx_semantic_task_context_observation "
+        "ON semantic_task_context(post_observation_id)"
+    )
+    connection.execute(
+        "CREATE INDEX idx_semantic_results_task_fingerprint "
+        "ON semantic_results(task_fingerprint, id)"
     )
 
 
