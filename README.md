@@ -4,7 +4,7 @@ AA作品の原作探索・収集・整理基盤。利用者は作品とまとめ
 
 ## 現在の状態
 
-設計文書全体はDRAFTのまま。I0/I1の品質基盤・原本取得、I2-A/B/C/Dの共通解析モデル、I3-A/Bの探索・照合サービスとMCP、I4-Aの決定的作者識別・分類snapshot、I4-Bの外部Agent意味分類task/result基盤を実装した。新規workspaceはschema v5を使う。I3-Cやる夫BOOK実運用のcloseoutは[記録](docs/i3-yaruobook-operational-closeout.md)、I4-Aの契約と隔離実証は[設計](docs/i4-author-classification-design.md)・[実証記録](docs/i4a-yaruobook-isolated-proof.md)、I4-Bの契約は[設計](docs/i4b-semantic-classification-design.md)を参照する。初期実証対象「文化汚染（サブカル）なのは」の全話収録範囲と整理は未確認。I5話構成・訂正/補足・採否・exportは未実装。
+設計文書全体はDRAFTのまま。I0/I1の品質基盤・原本取得、I2-A/B/C/Dの共通解析モデル、I3-A/Bの探索・照合サービスとMCP、I4-Aの決定的作者識別・分類snapshot、I4-Bの外部Agent意味分類task/result基盤、I5-Aの話構成・訂正/補足・採否管理基盤を実装した。新規workspaceはschema v6を使う。I3-Cやる夫BOOK実運用のcloseoutは[記録](docs/i3-yaruobook-operational-closeout.md)、I4-Aの契約と隔離実証は[設計](docs/i4-author-classification-design.md)・[実証記録](docs/i4a-yaruobook-isolated-proof.md)、I4-Bの契約は[設計](docs/i4b-semantic-classification-design.md)、I5-Aの契約は[設計](docs/i5-curation-design.md)を参照する。初期実証対象「文化汚染（サブカル）なのは」の実作品構成判断とI6 exportは未実施。
 
 ## 開発環境
 
@@ -39,7 +39,7 @@ uv run aaarchive acquire --workspace .\workspace --file .\saved-index.html --sou
 uv run aaarchive links --workspace .\workspace --fetch-id 1 --include-text "第[0-9]+話" --limit 50
 uv run aaarchive acquire --workspace .\workspace --links-from 1 --include-url "/story/" --same-host --limit 50
 
-# 既存workspaceを明示的にschema v5へ移行し、利用可能adapterを確認
+# 既存workspaceを明示的に最新schemaへ移行し、利用可能adapterを確認
 uv run aaarchive project migrate --workspace .\workspace
 uv run aaarchive adapters list
 
@@ -53,7 +53,7 @@ uv run aaarchive parsed show --workspace .\workspace --parse-id 1 --limit 20 --o
 
 `project init`以外は既存workspaceを要求する。`source add`はHTTP(S) URLを登録するが、自動巡回や取得は行わない。URLはfragmentを正規化時に取り除きqueryを保持する。HTTP(S)以外、userinfo付き、authority内に空白があるURLは入力エラーとして扱う。HTTP cacheは同じ正規化URLの最後の成功を使い、`--refresh`はHTTP要求を再実行する。取得原本はContent-Encoding展開後の本文バイト列をSHA-256で識別し、`raw/<sha256>.bin`へ一度だけ書く。内容が変わった再取得も前の原本を保持する。
 
-新規workspaceはSQLite schema v5。既存v1はv1→v2→v3→v4→v5、v2はv2→v3→v4→v5、v3はv3→v4→v5、v4はv4→v5へ`project migrate`で明示移行する。v4 migrationはI1/I2/I3の記録を保持してI4-Aテーブルを追加し、v5 migrationは既存データを保持してsemantic task/result表を追加する。migrationは原本を再取得せず、最新versionへの再実行は変更なし、未知versionは拒否する。既存データが重要な場合は移行前にSQLite backup APIで別ファイルへ保存し、移行後に`project status`と必要なfetch/原本を確認する。サイト解析は保存済みfetchだけを読み、HTTP再取得は行わない。2026-12-02のI2受入記録にあるschema v2は当時の履歴であり、現在の契約はv5。
+新規workspaceはSQLite schema v6。既存v1〜v5は`project migrate`でv6へ明示移行する。v4 migrationはI1/I2/I3を保持してI4-A表を追加し、v5 migrationはsemantic task/result表、v6 migrationはI5-A curation snapshot/episode/item/revision表を追加する。移行は原本を再取得せず、最新versionへの再実行は変更なし、未知versionは拒否する。既存データが重要な場合は移行前にSQLite backup APIで別ファイルへ保存し、移行後に`project status`と必要なfetch/原本を確認する。サイト解析は保存済みfetchだけを読み、HTTP再取得は行わない。2026-12-02のI2受入記録にあるschema v2は当時の履歴であり、現在の契約はv6。
 
 `parse`はfetch URLに対応するadapterを選び、`--kind`/`--adapter`で明示指定できる。`--refresh`は原本を再取得せず新しいparse観測を作る。同条件の成功結果は再利用し、部分/失敗結果や異なるadapter revisionは別parseとして保持する。`parsed list`と`parsed show`は`--limit`/`--offset`でページングする。本文は既定で省略され、`parsed show --include-body`で要求したページ分だけ返す。parseのpartial/failed/unsupported、結果なしは終了コード1、入力不正は2。adapter一覧と成功/再利用済みparse、通常のread操作は0を返す。
 
@@ -99,7 +99,7 @@ I3は[ChatGPT主導探索・照合設計（DRAFT）](docs/i3-agent-discovery-des
 - `DiscoveryService`は保存済みboard/thread/post observationとlisted postを、件数・offset付きで検索する。title、board、thread key、レス番号、trip、uid、原作日時、本文文字列をフィルタに使い、検索結果はparse IDと永続観測IDの参照を返す。本文サンプルは短く、原文のAA空白は保持する。
 - `match_article`は1記事と最大20件のthread parseを決定的に比較する。候補索引は元番号、本文完全一致・NFC/改行一致、日時+trip、日時+uidの和集合を使い、候補group内の全観測を従来どおり比較する。完全一致と限定正規化を別証拠で記録し、空/欠落/削除、短文、メタ矛盾、曖昧・不一致を区別する。弱い証拠だけでは`matched`にしない。同じthread/postの再観測を別候補へ重複させず、partial parseも利用する。ChatGPT/人間の採用・棄却・保留は機械判定と分離して追記し、以前の判断を上書きしない。`match_get`は各根拠のparse IDとページoffsetを返すため、必要な原文は`parsed_get`で該当位置だけ取得できる。
 - `match_articles`は明示された記事parse IDを最大10件、thread parse候補poolを最大50件受け取り、本文を読まず各parse内の全投稿日時から範囲を作る。`YYYY/MM/DD(曜日) HH:MM:SS`だけを厳密に解釈し、曜日と実日付も照合する。記事側日時の欠落・未対応形式は`article_datetime_missing`/`article_datetime_unparseable`等の理由で`held`にする。thread側の欠落・未対応日時は`thread_datetime_missing_conservative_include`/`thread_datetime_unparseable_conservative_include`等を個別に示し、候補から除外しない。完全な日時範囲が重なるparseを選び、20件を超える場合や候補なしも理由付き`held`として返す。記事ごとに既存`match_article`を順次呼び出し、成功runは個別に保存・再利用する。失敗した記事があっても後続記事を処理する。自動取得、採用、分類は行わない。
-- MCPツールはI3の取得・解析・探索・照合、I4-Aの作者identity/snapshot読み書き、I4-Bの`semantic_task_create`、`semantic_tasks`、`semantic_task_get`、`semantic_results_submit`、`semantic_results`を提供する。MCPは計30 tools。I4-A分類は最大thread parse 50件、article parse/run 200件、I4-B task作成/結果提出は各20件を受け、一覧の本文は省略する。分類処理は独立したservice/repositoryを使う。
+- MCPツールはI3の取得・解析・探索・照合、I4-A/Bの分類、I5-Aのcuration操作を提供する。現在は計40 tools。I4-A分類は最大thread parse 50件、article parse/run 200件、I4-B task作成/結果提出は各20件。I5-Aはcuration snapshot作成、episode/candidate/review/projection閲覧、revision付き最大200操作のatomic batchを提供し、通常応答から本文を省く。各工程は独立したservice/repositoryを使う。
 - MCPのworkspaceは`AAARCHIVE_WORKSPACE_ROOTS`で明示したroot本体と直下workspaceから登録する。rootを既存I2 workspace自身に指定する方法と、親rootにworkspaceを置く方法を使える。呼出側は返されたproject IDだけを渡し、任意path読取りやコマンド実行はできない。
 - `acquire_parse`は明示したHTTP(S) URLを順次最大2件取得し、I1のcache・retry・サイズ/redirect制限を使う。MCP経路ではloopback/private/link-local等の宛先とredirect先を拒否する。HTTP失敗、partial parse、unsupported parseを個別に返す。
 - 応答は60 KiB以下。検索ページは最大50件、候補一覧は最大10件、照合ページは最大20件。`match_articles`の上限は記事parse 10件、候補pool 50件、記事ごとの照合候補20件。本文は既定で省略し、`parsed_get`で1投稿ずつ明示取得する。本文chunkは要求最大12,000文字（既定4,000文字）で、offset・次offset・全長・省略状態を返す。
@@ -255,6 +255,28 @@ MCPは`semantic_task_create`（最大20 post ID、同条件再利用）、`seman
 ```
 
 分類値は`work_belonging=target|other_work|unrelated|unknown`、`post_kind=main|title|bonus|correction|setting|notice|chat|reader|unknown`。未掲載は雑談・除外を意味せず、掲載済みもmainを意味しない。Agentの実名/modelが分からない場合は記録しない。resultはtaskごと1件で、異なる判断は異なるagent profile/context/rubric条件の別taskとして保持する。構造検証は分類内容の正しさを保証しない。
+
+## I5-A 話構成・訂正・採否管理
+
+schema v6は、指定したI4-A run、同run内の選択semantic result IDs、順序根拠付き記事parse列から再利用可能なcuration snapshotを作る。1記事を1 episodeの暫定seedとし、掲載行は記事内の掲載順で別occurrenceとして保持する。未照合/held行と未掲載対象作者候補も本文を複製せず参照として残す。記事順は取得ID順から推定せず、保存済み目次・Agent指定・仮順・不明を区別する。入力が同じなら既存revisionを維持したままsnapshotを再利用する。
+
+`curation_apply`は期待revision付きの最大200操作を一括検証・保存する。記事単位の一括採否、話の作成/統合/分割/順序変更、投稿の移動/並替/追加/除外、本文/補足section、Unicode code point span、訂正/補足/重複/導入参照、post単位author overrideを扱う。採否と役割・sectionは別軸。revisionは最大10,000 item IDを対象とするbulk操作を受け、同じrequestの再送は冪等、古いrevisionは拒否する。I4-A判定とoverlayは両方表示し、原作本文は不変。訂正適用後の本文はprojectionで読み出せるが、I6 exportは行わない。
+
+MCPは上記に加えて`curation_reviews`で訂正・補足・重複・導入参照とpost限定author overrideのpending/applied/rejected/active/superseded/stale状態を検索できる。candidate/review一覧は本文を省略する。I5-Aは計10 MCP toolsを追加する。MCPとCLIは60 KiB応答上限、最大100件のページ、本文chunk最大12,000 Unicode文字を使う。隔離実作品のmigration/seed/edit受入は[証跡](docs/i5a-yaruobook-isolated-proof.md)を参照。CLIの主な入口:
+
+```powershell
+uv run aaarchive curation create --workspace .\workspace --input-json .\curation-input.json
+uv run aaarchive curation list --workspace .\workspace --limit 50 --offset 0
+uv run aaarchive curation get --workspace .\workspace --curation-run-id 1
+uv run aaarchive curation episodes --workspace .\workspace --curation-run-id 1 --limit 100
+uv run aaarchive curation candidates --workspace .\workspace --curation-run-id 1 --listing-status not_listed
+uv run aaarchive curation reviews --workspace .\workspace --curation-run-id 1 --status stale
+uv run aaarchive curation apply --workspace .\workspace --input-json .\curation-edits.json
+uv run aaarchive curation projection --workspace .\workspace --curation-run-id 1 --episode-id 1
+uv run aaarchive curation progress --workspace .\workspace --curation-run-id 1
+```
+
+`curation-input.json`は明示した全article parseについて`parse_id`、`order_state`、`order_source`、`evidence`、必要なら`aggregate_index_entry_id`を指定する。`saved_index`はDB内の同一projectにある目次entryと記事URLを検証する。`order_state=unknown`はepisode orderを未設定で保持する。`curation-edits.json`は`curation_run_id`、`expected_revision`、`actor_label`、`operations`を含める。operation契約、上限、stale診断は[I5-A設計](docs/i5-curation-design.md)を参照する。
 
 ## やる夫BOOK（yaruobook.jp）I2 adapter
 

@@ -39,6 +39,43 @@ def _json_output(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
     return cast(dict[str, Any], json.loads(captured.out))
 
 
+def test_curation_cli_page_shrinks_and_preserves_continuation() -> None:
+    payload = cli._fit_curation_page(
+        {
+            "total": 9,
+            "limit": 3,
+            "offset": 5,
+            "items": [{"value": "x" * 35_000} for _ in range(3)],
+        }
+    )
+
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert len(serialized) <= 60 * 1024
+    assert isinstance(payload["items"], list)
+    assert payload["returned"] == len(payload["items"]) == 1
+    assert payload["next_offset"] == 6
+
+
+def test_curation_candidates_cli_accepts_semantic_filters() -> None:
+    arguments = cli.build_parser().parse_args(
+        [
+            "curation",
+            "candidates",
+            "--workspace",
+            "fixture-workspace",
+            "--curation-run-id",
+            "1",
+            "--work-belonging",
+            "target",
+            "--post-kind",
+            "main",
+        ]
+    )
+
+    assert arguments.work_belonging == "target"
+    assert arguments.post_kind == "main"
+
+
 def test_adapters_list_and_project_migrate_emit_json(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -57,7 +94,7 @@ def test_adapters_list_and_project_migrate_emit_json(
 
     assert cli.main(["project", "migrate", "--workspace", str(workspace.root)]) == 0
     migration = _json_output(capsys)
-    assert migration == {"status": "succeeded", "migrated": False, "schema_version": 5}
+    assert migration == {"status": "succeeded", "migrated": False, "schema_version": 6}
 
 
 def test_parse_and_parsed_commands_page_and_opt_in_body(
