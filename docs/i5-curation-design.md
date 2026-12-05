@@ -37,7 +37,7 @@ I4-Aのclassification postのactorと、curation上の有効actor overrideを別
 
 ## Editsとprojection
 
-`curation_apply`は`expected_revision`、actor label、最大200操作を受ける。各batchを全件検証してからtransactionで保存する。最大10,000個のitem IDをひとつのbulk操作へ渡せる。主な操作はepisode create/update/reorder、item move/add-unlisted/reorder/role/section/acceptance、記事内candidate一括採否、Unicode span設定、関係追加・状態変更、scoped author overrideである。除外は行の削除ではなく`excluded`で表現する。記事candidateのbulk採用は記事単位で選べ、個々の掲載8千件を必須にしない。
+`curation_apply`は`expected_revision`、actor label、最大200操作を受ける。各batchを全件検証してからtransactionで保存する。最大10,000個のitem IDをひとつのbulk操作へ渡せる。主な操作はepisode create/update/reorder、item move/add-unlisted/reorder/role/section/acceptance、記事内candidate一括採否、Unicode span設定、関係追加・更新・状態変更、scoped author overrideである。除外は行の削除ではなく`excluded`で表現する。記事candidateのbulk採用は記事単位で選べ、個々の掲載8千件を必須にしない。bulk操作の対象はseed eligibilityが`candidate`で、現在の`acceptance=pending`かつ`role=candidate`の掲載行に限る。既に個別判断された行は`items_update`で明示変更する。対象0件は明確なvalidation診断を返す。
 
 編集operationは未知keyを拒否し、以下のfield契約を使う。各操作の`reason`/`evidence`は意味上必要な場合に必須とし、IDsは当該curation内で再検証する。
 
@@ -53,12 +53,17 @@ I4-Aのclassification postのactorと、curation上の有効actor overrideを別
 | `item_add_unlisted` | `classification_post_id`, optional `episode_id`, `body_sha256`, `section`, `role` |
 | `item_spans_set` | `item_id`, `body_sha256`, 0個以上の順序付き`spans[{start_cp,end_cp}]` |
 | `relation_add` | source item、target itemまたはepisode、`correction|supplement|duplicate|intro_reference`、status/reason/evidence IDs; correctionはtarget digest/spanとsource bodyまたはliteral replacement |
+| `relation_update` | pending correctionの`relation_id`, target digest/span, replacement kind/text, reason, 1件以上の追加evidence IDs |
 | `relation_status` | `relation_id`, `pending|applied|rejected` |
 | `author_override` | `classification_post_id`, `target_author|other_author|unknown`, body digest、evidence observation IDs、reason、optional actor label |
 
-`items_update`の`included`はactive episodeと`main|supplement` sectionを要求する。`item_spans_set`の空span集合は全文、非空集合は各Unicode半開spanの順に連結する。relationの適用/状態変更は対象scope、digest/span、重複訂正をtransaction内で検証する。
+`items_update`の`included`はactive episodeと`main|supplement` sectionを要求する。`item_spans_set`の空span集合は全文、非空集合は各Unicode半開spanの順に連結する。適用済み訂正を含むtargetのspan集合は、各訂正範囲全体を含む必要がある。範囲を外す場合は同batchの先行操作で訂正を`pending`または`rejected`へ戻す。relationの適用/状態変更は対象scope、digest/span、重複訂正をtransaction内で検証する。
+
+`relation_update`は既存の`pending` correctionに範囲・置換・理由と追加evidenceを記録する。追加evidenceは元のevidenceと結合し、重複IDを除いた上でscope検証する。初回追加と更新の入力は不変revision operationに残る。`relation_status`単独で未完成correctionを`applied`にはできず、更新後に同じbatchの後続操作として適用する。適用済み/棄却済みrelationは`relation_update`で上書きしない。別sourceからのrelation追加は維持する。
 
 同一stable postを異なるepisodeでincludedにする場合、投稿単位の`intro_reference`関係と`role=reference`を必要とする。article一括採否と個別採否の両方で検証し、通常候補の重複転載を二話へ黙って採用しない。
+
+全話projectionとitem一覧は同じ安定順序を使う。active episodeは明示`episode_order`昇順、NULLまたは`order_state=unknown`のepisodeは後方、episode未割当itemは最後にする。同順位はepisode ID、sectionは`main`→`supplement`→`none`、各section内は`item_order`とitem IDで安定化する。projection itemは`episode_order`と`order_state`を返し、順序根拠を確認できる。ページングはこの順序に対して安定する。
 
 本文sectionとsupplement sectionは独立順序を持ち、projectionではsupplementを常に本文後へ出す。番外編は独立episodeにでき、機械的にsupplementへ移さない。投稿の別episodeへの複数掲載は`intro_reference`等の明示関係を必要とする。order未確定はepisode一覧・projectionで明示する。
 

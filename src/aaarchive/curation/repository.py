@@ -16,6 +16,7 @@ from aaarchive.curation.models import (
     CurationReview,
     CurationRun,
 )
+from aaarchive.curation.ordering import CURATION_EPISODE_ORDER_BY, CURATION_ITEM_ORDER_BY
 from aaarchive.database import connect_database, ensure_supported_schema
 from aaarchive.discovery.models import SearchPage
 from aaarchive.errors import InputValidationError, WorkspaceError
@@ -166,8 +167,9 @@ class CurationRepository:
                        AND i.acceptance='pending') pending_count
                    FROM curation_episodes e WHERE e.curation_run_id = ?
                      AND e.merged_into_episode_id IS NULL
-                   ORDER BY CASE WHEN e.episode_order IS NULL THEN 1 ELSE 0 END,
-                            e.episode_order, e.id LIMIT ? OFFSET ?""",
+                   ORDER BY """
+                + CURATION_EPISODE_ORDER_BY
+                + " LIMIT ? OFFSET ?",
                 (curation_run_id, limit, offset),
             ).fetchall()
         return SearchPage(total, limit, offset, tuple(_episode_from_row(row) for row in rows))
@@ -265,10 +267,14 @@ class CurationRepository:
                    FROM curation_items i LEFT JOIN curation_seed_items s ON s.id=i.seed_item_id
                    LEFT JOIN post_classifications pc
                      ON pc.id=COALESCE(s.classification_post_id, i.classification_post_id)
+                   LEFT JOIN curation_episodes e
+                     ON e.id=i.episode_id AND e.curation_run_id=i.curation_run_id
+                        AND e.merged_into_episode_id IS NULL
                    WHERE """
                 + predicate
-                + " ORDER BY COALESCE(i.episode_id, 9223372036854775807), i.section, "
-                "i.item_order, i.id LIMIT ? OFFSET ?",
+                + " ORDER BY "
+                + CURATION_ITEM_ORDER_BY
+                + " LIMIT ? OFFSET ?",
                 (*params, limit, offset),
             ).fetchall()
             items = tuple(self._item_from_row(connection, row) for row in rows)

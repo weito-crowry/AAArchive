@@ -172,6 +172,7 @@ async def _exercise_mcp(tmp_path: Path) -> None:
             assert described["schema_version"] == 6
             assert described["i5_curation"]["rules_version"] == "i5a-curation-1"
             assert described["i5_curation"]["edit_operations_max"] == 200
+            assert "relation_update" in described["i5_curation"]["operations"]
             assert described["i5_curation"]["review_kinds"] == [
                 "relation",
                 "author_override",

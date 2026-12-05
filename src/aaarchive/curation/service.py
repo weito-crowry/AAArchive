@@ -90,6 +90,19 @@ _OPERATION_FIELDS: dict[str, frozenset[str]] = {
         }
     ),
     "relation_status": frozenset({"type", "relation_id", "status"}),
+    "relation_update": frozenset(
+        {
+            "type",
+            "relation_id",
+            "target_body_sha256",
+            "target_start_cp",
+            "target_end_cp",
+            "replacement_kind",
+            "replacement_text",
+            "reason",
+            "evidence_observation_ids",
+        }
+    ),
     "author_override": frozenset(
         {
             "type",

@@ -7,14 +7,27 @@ from typing import cast
 
 from aaarchive.curation.limits import MAX_BODY_CHARS
 from aaarchive.curation.models import CurationRevisionReceipt
+from aaarchive.curation.relation_support import (
+    ensure_no_correction_overlap as _ensure_no_correction_overlap,
+)
+from aaarchive.curation.relation_support import (
+    item_body as _item_body,
+)
+from aaarchive.curation.relation_support import (
+    item_row as _item_row,
+)
+from aaarchive.curation.relation_support import (
+    require_span_coverage as _require_span_coverage,
+)
+from aaarchive.curation.relation_support import (
+    verify_relation_evidence as _verify_relation_evidence,
+)
+from aaarchive.curation.relations import update_pending_correction as _update_pending_correction
 from aaarchive.curation.validation import (
     enum as _enum,
 )
 from aaarchive.curation.validation import (
     json_dumps as _json_dumps,
-)
-from aaarchive.curation.validation import (
-    json_ints as _json_ints,
 )
 from aaarchive.curation.validation import (
     json_object as _json_object,
@@ -279,6 +292,9 @@ class CurationEditor:
         if kind == "relation_add":
             self._relation_add(connection, run_id, revision, operation)
             return 1
+        if kind == "relation_update":
+            _update_pending_correction(connection, run_id, revision, operation)
+            return 1
         if kind == "relation_status":
             self._relation_status(connection, run_id, revision, operation)
             return 1
@@ -393,11 +409,12 @@ class CurationEditor:
                JOIN curation_seed_items s ON s.id=i.seed_item_id
                WHERE i.curation_run_id=? AND s.article_parse_id=?
                  AND s.seed_kind='listed' AND s.eligibility='candidate'
-                 AND i.episode_id IS NOT NULL""",
+                 AND i.episode_id IS NOT NULL AND i.acceptance='pending'
+                 AND i.role='candidate'""",
             (run_id, parse_id),
         ).fetchall()
         if not rows:
-            raise InputValidationError("article has no eligible provisional candidates")
+            raise InputValidationError("article has no pending provisional candidates")
         reason = _required_text(operation.get("reason"), "reason", 500)
         _require_included_post_references(
             connection,
@@ -421,7 +438,8 @@ class CurationEditor:
                    JOIN curation_seed_items s ON s.id=i.seed_item_id
                    WHERE i.curation_run_id=? AND s.article_parse_id=?
                      AND s.seed_kind='listed' AND s.eligibility='candidate'
-                     AND i.episode_id IS NOT NULL
+                     AND i.episode_id IS NOT NULL AND i.acceptance='pending'
+                     AND i.role='candidate'
                )""",
             (acceptance, role, section, reason, revision, run_id, run_id, parse_id),
         )
@@ -934,6 +952,18 @@ class CurationEditor:
         if _required_text(operation.get("body_sha256"), "body_sha256", 64) != digest:
             raise InputValidationError("span body digest is stale")
         spans = _normalize_spans(operation.get("spans"), len(body))
+        corrections = connection.execute(
+            """SELECT target_body_sha256, target_start_cp, target_end_cp
+               FROM curation_relations WHERE curation_run_id=? AND target_item_id=?
+                 AND relation_type='correction' AND status='applied'""",
+            (run_id, item_id),
+        ).fetchall()
+        for correction in corrections:
+            if str(correction["target_body_sha256"]) != digest:
+                raise InputValidationError("applied correction is stale against the target body")
+            start, end = int(correction["target_start_cp"]), int(correction["target_end_cp"])
+            if spans and not any(left <= start and end <= right for left, right in spans):
+                raise InputValidationError("span would exclude an applied correction")
         connection.execute("DELETE FROM curation_item_spans WHERE curation_item_id=?", (item_id,))
         connection.executemany(
             "INSERT INTO curation_item_spans "
@@ -1286,34 +1316,6 @@ def _items_by_ids(
     ).fetchall()
 
 
-def _item_row(connection: sqlite3.Connection, curation_run_id: int, item_id: int) -> sqlite3.Row:
-    row = connection.execute(
-        "SELECT * FROM curation_items WHERE id=? AND curation_run_id=?",
-        (item_id, curation_run_id),
-    ).fetchone()
-    if row is None:
-        raise InputValidationError("curation item was not found in this curation")
-    return cast(sqlite3.Row, row)
-
-
-def _item_body(connection: sqlite3.Connection, item: sqlite3.Row) -> str:
-    observation_id = _optional_int(item["post_observation_id"])
-    post_id = _optional_int(item["original_post_id"])
-    if observation_id is None or post_id is None:
-        raise InputValidationError("curation item has no stable original observation")
-    row = connection.execute(
-        "SELECT body, body_state FROM post_observations WHERE id=? AND post_id=?",
-        (observation_id, post_id),
-    ).fetchone()
-    if row is None or str(row["body_state"]) not in {"present", "empty"}:
-        raise InputValidationError("curation item source body is missing or unavailable")
-    body = str(row["body"])
-    expected = _optional_string(item["source_body_sha256"])
-    if expected is not None and expected != _sha256_text(body):
-        raise InputValidationError("curation item source body changed since it was referenced")
-    return body
-
-
 def _normalize_spans(value: object, body_length: int) -> tuple[tuple[int, int], ...]:
     if not isinstance(value, list) or len(value) > 100:
         raise InputValidationError("spans must be an array of at most 100 ranges")
@@ -1331,81 +1333,6 @@ def _normalize_spans(value: object, body_length: int) -> tuple[tuple[int, int], 
         spans.append((start, end))
         previous_end = end
     return tuple(spans)
-
-
-def _require_span_coverage(
-    connection: sqlite3.Connection, item_id: int | None, start: int, end: int
-) -> None:
-    if item_id is None:
-        raise InputValidationError("correction target item is missing")
-    rows = connection.execute(
-        "SELECT start_cp, end_cp FROM curation_item_spans "
-        "WHERE curation_item_id=? ORDER BY ordinal",
-        (item_id,),
-    ).fetchall()
-    if rows and not any(
-        int(row["start_cp"]) <= start and end <= int(row["end_cp"]) for row in rows
-    ):
-        raise InputValidationError("correction target span is outside the selected text spans")
-
-
-def _ensure_no_correction_overlap(
-    connection: sqlite3.Connection,
-    curation_run_id: int,
-    target_item_id: int,
-    start: int,
-    end: int,
-    *,
-    except_relation_id: int | None = None,
-) -> None:
-    rows = connection.execute(
-        """SELECT id, target_start_cp, target_end_cp FROM curation_relations
-           WHERE curation_run_id=? AND target_item_id=? AND relation_type='correction'
-             AND status='applied'""",
-        (curation_run_id, target_item_id),
-    ).fetchall()
-    for row in rows:
-        if int(row["id"]) == except_relation_id:
-            continue
-        if int(row["target_start_cp"]) < end and int(row["target_end_cp"]) > start:
-            raise InputValidationError("applied corrections overlap or conflict on the target span")
-
-
-def _verify_relation_evidence(
-    connection: sqlite3.Connection,
-    curation_run_id: int,
-    value: object,
-    *,
-    nonempty: bool = False,
-) -> tuple[int, ...]:
-    if value is None:
-        ids: tuple[int, ...] = ()
-    else:
-        ids = _positive_ids(value, "evidence_observation_ids", allow_empty=True)
-    if nonempty and not ids:
-        raise InputValidationError("evidence_observation_ids must not be empty")
-    if len(ids) > 50:
-        raise InputValidationError("evidence_observation_ids accepts at most 50 IDs")
-    run = connection.execute(
-        """SELECT original_thread_parse_ids_json FROM classification_runs cr
-           JOIN curation_runs c ON c.classification_run_id=cr.id WHERE c.id=?""",
-        (curation_run_id,),
-    ).fetchone()
-    if run is None:
-        raise InputValidationError("curation classification run was not found")
-    parse_ids = set(_json_ints(str(run["original_thread_parse_ids_json"])))
-    for start in range(0, len(ids), 500):
-        batch = ids[start : start + 500]
-        placeholders = ",".join("?" for _ in batch)
-        rows = connection.execute(
-            "SELECT id, parse_id FROM post_observations WHERE id IN (" + placeholders + ")",
-            batch,
-        ).fetchall()
-        if any(int(row["parse_id"]) not in parse_ids for row in rows) or len(rows) != len(batch):
-            raise InputValidationError(
-                "evidence observation must belong to this run's original thread parses"
-            )
-    return ids
 
 
 def _effective_actor(

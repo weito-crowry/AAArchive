@@ -309,6 +309,7 @@ class MCPToolset:
                             "item_add_unlisted",
                             "item_spans_set",
                             "relation_add",
+                            "relation_update",
                             "relation_status",
                             "author_override",
                         ],

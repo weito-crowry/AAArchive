@@ -4,14 +4,11 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from aaarchive.curation.editor import (
-    _active_episode,
-    _curation_row,
-    _effective_actor_with_stale,
-    _item_body,
-    _item_row,
-)
+from aaarchive.curation.editor import _active_episode, _curation_row, _effective_actor_with_stale
 from aaarchive.curation.limits import MAX_BODY_CHARS
+from aaarchive.curation.ordering import CURATION_ITEM_ORDER_BY
+from aaarchive.curation.relation_support import item_body as _item_body
+from aaarchive.curation.relation_support import item_row as _item_row
 from aaarchive.curation.validation import (
     optional_int as _optional_int,
 )
@@ -74,17 +71,22 @@ class CurationProjection:
                 ).fetchone()[0]
             )
             rows = connection.execute(
-                """SELECT i.*, s.eligibility, s.reason_code, s.resolution_status,
+                """SELECT i.*, e.episode_order projected_episode_order,
+                          e.order_state projected_order_state,
+                          s.eligibility, s.reason_code, s.resolution_status,
                           s.body_sha256 seed_body_sha256, pc.actor_status actor_status_i4a,
                           pc.work_belonging i4a_work_belonging
                    FROM curation_items i LEFT JOIN curation_seed_items s ON s.id=i.seed_item_id
+                   LEFT JOIN curation_episodes e
+                     ON e.id=i.episode_id AND e.curation_run_id=i.curation_run_id
+                        AND e.merged_into_episode_id IS NULL
                    LEFT JOIN post_classifications pc
                      ON pc.id=COALESCE(i.classification_post_id,s.classification_post_id)
                    WHERE """
                 + predicate
-                + " ORDER BY COALESCE(i.episode_id, 9223372036854775807), "
-                "CASE i.section WHEN 'main' THEN 0 WHEN 'supplement' THEN 1 ELSE 2 END, "
-                "i.item_order, i.id LIMIT ? OFFSET ?",
+                + " ORDER BY "
+                + CURATION_ITEM_ORDER_BY
+                + " LIMIT ? OFFSET ?",
                 (*params, limit, offset),
             ).fetchall()
             items = [self._project_item(connection, row) for row in rows]
@@ -95,7 +97,10 @@ class CurationProjection:
                 "limit": limit,
                 "offset": offset,
                 "next_offset": offset + len(items) if offset + len(items) < total else None,
-                "ordering": "main section followed by supplement section; order_state is explicit",
+                "ordering": (
+                    "explicit episode order; unknown order last; unassigned last; "
+                    "main, supplement, then none by item_order"
+                ),
                 "items": items,
             }
             if body_item_id is not None:
@@ -182,6 +187,8 @@ class CurationProjection:
             "id": item_id,
             "seed_item_id": _optional_int(row["seed_item_id"]),
             "episode_id": _optional_int(row["episode_id"]),
+            "episode_order": _optional_int(row["projected_episode_order"]),
+            "order_state": _optional_string(row["projected_order_state"]),
             "section": str(row["section"]),
             "role": str(row["role"]),
             "acceptance": str(row["acceptance"]),
