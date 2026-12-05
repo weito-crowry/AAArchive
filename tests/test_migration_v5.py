@@ -11,6 +11,20 @@ from aaarchive.workspace import Workspace, migrate_workspace
 
 _RAW = b"<html><body>fictional-v4-to-v5-migration</body></html>"
 _V5_TABLES = ("semantic_results", "semantic_task_context", "semantic_tasks")
+_V6_TABLES = (
+    "curation_revisions",
+    "curation_author_overrides",
+    "curation_relations",
+    "curation_item_spans",
+    "curation_items",
+    "curation_seed_semantic_results",
+    "curation_seed_candidates",
+    "curation_seed_items",
+    "curation_episodes",
+    "curation_episode_articles",
+    "curation_run_semantic_results",
+    "curation_runs",
+)
 
 
 def _v4_workspace(root: Path) -> Path:
@@ -19,12 +33,14 @@ def _v4_workspace(root: Path) -> Path:
     now = "2026-12-04T00:00:00+00:00"
     with connect_database(workspace.db_path) as connection:
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        if version == 5:
+        if version == 6:
+            for table in _V6_TABLES:
+                connection.execute(f"DROP TABLE {table}")
             for table in _V5_TABLES:
                 connection.execute(f"DROP TABLE {table}")
             connection.execute("PRAGMA user_version = 4")
         elif version != 4:
-            raise AssertionError(f"expected fresh v4/v5 workspace, found {version}")
+            raise AssertionError(f"expected fresh v4/v6 workspace, found {version}")
         connection.execute(
             "INSERT INTO raw_artifacts VALUES (?, ?, ?, ?)",
             (artifact.sha256, artifact.size_bytes, artifact.relative_path, artifact.created_at),
@@ -86,7 +102,7 @@ def _legacy_rows(connection: sqlite3.Connection) -> dict[str, list[tuple[object,
         str(row[0])
         for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
-            "AND name NOT LIKE 'semantic_%' ORDER BY name"
+            "AND name NOT LIKE 'semantic_%' AND name NOT LIKE 'curation_%' ORDER BY name"
         )
     ]
     return {
@@ -95,7 +111,7 @@ def _legacy_rows(connection: sqlite3.Connection) -> dict[str, list[tuple[object,
     }
 
 
-def test_v4_to_v5_migration_preserves_i1_to_i4a_and_raw_hash(tmp_path: Path) -> None:
+def test_v4_to_v6_migration_preserves_i1_to_i4a_and_raw_hash(tmp_path: Path) -> None:
     root = _v4_workspace(tmp_path / "workspace")
     db_path = root / "archive.sqlite3"
     with connect_database(db_path) as connection:
@@ -105,7 +121,7 @@ def test_v4_to_v5_migration_preserves_i1_to_i4a_and_raw_hash(tmp_path: Path) -> 
     assert migrate_workspace(root) is True
 
     with connect_database(db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
         assert _legacy_rows(connection) == before
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         tables = {
@@ -113,11 +129,12 @@ def test_v4_to_v5_migration_preserves_i1_to_i4a_and_raw_hash(tmp_path: Path) -> 
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         assert set(_V5_TABLES) <= tables
+        assert set(_V6_TABLES) <= tables
     assert RawStore(root).read(hashlib.sha256(_RAW).hexdigest()) == _RAW
     assert migrate_workspace(root) is False
 
 
-def test_failed_v4_to_v5_migration_rolls_back_ddl_and_data(
+def test_failed_v4_to_v6_migration_rolls_back_ddl_and_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _v4_workspace(tmp_path / "rollback")
@@ -143,11 +160,11 @@ def test_failed_v4_to_v5_migration_rolls_back_ddl_and_data(
         assert not set(_V5_TABLES) & tables
 
 
-def test_new_workspace_uses_schema_v5(tmp_path: Path) -> None:
-    workspace = Workspace.init(tmp_path / "new", "架空schema v5")
-    assert SCHEMA_VERSION == 5
+def test_new_workspace_uses_schema_v6(tmp_path: Path) -> None:
+    workspace = Workspace.init(tmp_path / "new", "架空schema v6")
+    assert SCHEMA_VERSION == 6
     with connect_database(workspace.db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
         tables = {
             str(row[0])
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")

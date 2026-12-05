@@ -34,6 +34,15 @@ from aaarchive.classification.semantic_service import (
     SemanticClassificationService,
 )
 from aaarchive.classification.service import ClassificationService
+from aaarchive.curation.repository import CURATION_RULES_VERSION
+from aaarchive.curation.service import (
+    MAX_ARTICLE_ORDER,
+    MAX_SEMANTIC_RESULT_IDS,
+    CurationService,
+)
+from aaarchive.curation.service import (
+    MAX_PAGE_SIZE as MAX_CURATION_PAGE,
+)
 from aaarchive.discovery.bulk_matching import (
     MAX_BULK_ARTICLE_PARSE_IDS,
     MAX_MATCH_CANDIDATE_PARSE_IDS,
@@ -122,7 +131,7 @@ class MCPToolset:
                 {
                     "name": "AAArchive",
                     "version": __version__,
-                    "schema_version": 5,
+                    "schema_version": 6,
                     "tools": [
                         "project_list",
                         "project_create",
@@ -153,6 +162,16 @@ class MCPToolset:
                         "semantic_task_get",
                         "semantic_results_submit",
                         "semantic_results",
+                        "curation_create",
+                        "curation_list",
+                        "curation_get",
+                        "episode_list",
+                        "episode_get",
+                        "curation_candidates",
+                        "curation_reviews",
+                        "curation_apply",
+                        "curation_projection",
+                        "curation_progress",
                     ],
                     "max_response_bytes": _MAX_RESPONSE_BYTES,
                     "body_opt_in": True,
@@ -249,6 +268,56 @@ class MCPToolset:
                         "rubric": SEMANTIC_RUBRIC,
                         "result_immutable": True,
                         "body_in_tasks_list": False,
+                    },
+                    "i5_curation": {
+                        "rules_version": CURATION_RULES_VERSION,
+                        "article_order_max": MAX_ARTICLE_ORDER,
+                        "semantic_result_ids_max": MAX_SEMANTIC_RESULT_IDS,
+                        "edit_operations_max": 200,
+                        "edit_ids_per_operation_max": 10_000,
+                        "page_max": MAX_CURATION_PAGE,
+                        "projection_body_chunk_chars_max": _MAX_BODY_CHARS,
+                        "acceptance_values": ["included", "excluded", "pending"],
+                        "episode_order_values": ["confirmed", "provisional", "unknown"],
+                        "item_sections": ["main", "supplement", "none"],
+                        "relation_status_values": ["pending", "applied", "rejected"],
+                        "review_kinds": ["relation", "author_override"],
+                        "review_status_values": [
+                            "pending",
+                            "applied",
+                            "rejected",
+                            "active",
+                            "superseded",
+                            "stale",
+                        ],
+                        "relation_types": [
+                            "correction",
+                            "supplement",
+                            "duplicate",
+                            "intro_reference",
+                        ],
+                        "operations": [
+                            "items_update",
+                            "article_candidates_update",
+                            "items_move",
+                            "items_reorder",
+                            "episode_create",
+                            "episode_update",
+                            "episodes_reorder",
+                            "episode_split",
+                            "episode_merge",
+                            "item_add_unlisted",
+                            "item_spans_set",
+                            "relation_add",
+                            "relation_update",
+                            "relation_status",
+                            "author_override",
+                        ],
+                        "body_in_lists": False,
+                        "result_semantics": (
+                            "structure and references are validated; "
+                            "semantic correctness is caller-owned"
+                        ),
                     },
                     "workspace_roots": self.registry.roots_for_tools(),
                 }
@@ -905,6 +974,176 @@ class MCPToolset:
             )
             return _render_bounded_page(page.total, page.limit, page.offset, page.items)
 
+        @register_tool(
+            "Create or reuse a v6 episode curation snapshot from explicit I4-A/B inputs."
+        )
+        def curation_create(
+            project_id: str,
+            classification_run_id: int,
+            semantic_result_ids: list[int],
+            article_order: list[dict[str, object]],
+            actor_label: str = "external-agent",
+        ) -> str:
+            result = CurationService(self.registry.get(project_id).workspace).create(
+                classification_run_id=classification_run_id,
+                semantic_result_ids=tuple(semantic_result_ids),
+                article_order=article_order,
+                actor_label=actor_label,
+            )
+            return _render(asdict(result))
+
+        @register_tool("List curation snapshots for a project.")
+        def curation_list(project_id: str, limit: int = 50, offset: int = 0) -> str:
+            _validate_page(limit, offset, maximum=MAX_CURATION_PAGE)
+            page = CurationService(self.registry.get(project_id).workspace).list(
+                limit=limit, offset=offset
+            )
+            return _render_bounded_page(page.total, page.limit, page.offset, page.items)
+
+        @register_tool("Read one curation snapshot and its revision/coverage summary.")
+        def curation_get(project_id: str, curation_run_id: int) -> str:
+            result = CurationService(self.registry.get(project_id).workspace).get(curation_run_id)
+            return _render(asdict(result))
+
+        @register_tool("List active episodes in explicit curation order.")
+        def episode_list(
+            project_id: str, curation_run_id: int, limit: int = 50, offset: int = 0
+        ) -> str:
+            _validate_page(limit, offset, maximum=MAX_CURATION_PAGE)
+            page = CurationService(self.registry.get(project_id).workspace).episodes(
+                curation_run_id, limit=limit, offset=offset
+            )
+            return _render_bounded_page(page.total, page.limit, page.offset, page.items)
+
+        @register_tool("Read one episode and one page of source occurrences without body text.")
+        def episode_get(
+            project_id: str,
+            curation_run_id: int,
+            episode_id: int,
+            limit: int = 50,
+            offset: int = 0,
+        ) -> str:
+            _validate_page(limit, offset, maximum=MAX_CURATION_PAGE)
+            result = CurationService(self.registry.get(project_id).workspace).episode(
+                curation_run_id, episode_id, limit=limit, offset=offset
+            )
+            return _render_curation_episode_page(result)
+
+        @register_tool(
+            "List unassigned, held, or pending curation candidates with evidence filters."
+        )
+        def curation_candidates(
+            project_id: str,
+            curation_run_id: int,
+            limit: int = 100,
+            offset: int = 0,
+            acceptance: Literal["included", "excluded", "pending"] | None = None,
+            eligibility: Literal["candidate", "held", "unknown"] | None = None,
+            actor_status: ActorStatus | None = None,
+            listing_status: ListingStatus | None = None,
+            work_belonging: WorkBelonging | None = None,
+            post_kind: PostKind | None = None,
+        ) -> str:
+            _validate_page(limit, offset, maximum=MAX_CURATION_PAGE)
+            page = CurationService(self.registry.get(project_id).workspace).candidates(
+                curation_run_id,
+                limit=limit,
+                offset=offset,
+                acceptance=acceptance,
+                eligibility=eligibility,
+                actor_status=actor_status,
+                listing_status=listing_status,
+                work_belonging=work_belonging,
+                post_kind=post_kind,
+            )
+            return _render_bounded_page(page.total, page.limit, page.offset, page.items)
+
+        @register_tool(
+            "List correction, supplement, duplicate, and scoped author override reviews."
+        )
+        def curation_reviews(
+            project_id: str,
+            curation_run_id: int,
+            limit: int = 100,
+            offset: int = 0,
+            review_kind: Literal["relation", "author_override"] | None = None,
+            status: Literal["pending", "applied", "rejected", "active", "superseded", "stale"]
+            | None = None,
+            relation_type: Literal["correction", "supplement", "duplicate", "intro_reference"]
+            | None = None,
+            classification_post_id: int | None = None,
+        ) -> str:
+            _validate_page(limit, offset, maximum=MAX_CURATION_PAGE)
+            page = CurationService(self.registry.get(project_id).workspace).reviews(
+                curation_run_id,
+                limit=limit,
+                offset=offset,
+                review_kind=review_kind,
+                status=status,
+                relation_type=relation_type,
+                classification_post_id=classification_post_id,
+            )
+            return _render_bounded_page(page.total, page.limit, page.offset, page.items)
+
+        @register_tool("Apply one atomic, revision-checked batch of episode and item edits.")
+        def curation_apply(
+            project_id: str,
+            curation_run_id: int,
+            expected_revision: int,
+            actor_label: str,
+            operations: list[dict[str, object]],
+        ) -> str:
+            result = CurationService(self.registry.get(project_id).workspace).apply(
+                curation_run_id=curation_run_id,
+                expected_revision=expected_revision,
+                actor_label=actor_label,
+                operations=operations,
+            )
+            return _render(asdict(result))
+
+        @register_tool(
+            "Read the current curation projection and optionally one bounded effective-text chunk."
+        )
+        def curation_projection(
+            project_id: str,
+            curation_run_id: int,
+            episode_id: int | None = None,
+            limit: int = 50,
+            offset: int = 0,
+            body_item_id: int | None = None,
+            body_offset: int = 0,
+            body_chars: int = 0,
+        ) -> str:
+            _validate_page(limit, offset, maximum=MAX_CURATION_PAGE)
+            if body_chars > _MAX_BODY_CHARS:
+                raise InputValidationError(f"body_chars must not exceed {_MAX_BODY_CHARS}")
+            service = CurationService(self.registry.get(project_id).workspace)
+            current_limit = limit
+            while current_limit >= 1:
+                result = service.projection(
+                    curation_run_id,
+                    episode_id=episode_id,
+                    limit=current_limit,
+                    offset=offset,
+                    body_item_id=body_item_id,
+                    body_offset=body_offset,
+                    body_chars=body_chars,
+                )
+                rendered = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+                if len(rendered.encode("utf-8")) <= _MAX_RESPONSE_BYTES:
+                    return rendered
+                current_limit -= 1
+            raise InputValidationError("one curation projection item exceeds the response limit")
+
+        @register_tool(
+            "Summarize curation progress, held/unknown decisions, order, and stale references."
+        )
+        def curation_progress(project_id: str, curation_run_id: int) -> str:
+            result = CurationService(self.registry.get(project_id).workspace).progress(
+                curation_run_id
+            )
+            return _render(result)
+
         return server
 
     def _acquisition_service(self, workspace: Workspace) -> AcquisitionService:
@@ -937,6 +1176,31 @@ def _page_payload(total: int, limit: int, offset: int, items: Iterable[Any]) -> 
         "next_offset": _next_offset(offset, limit, len(materialized), total),
         "items": [asdict(item) for item in materialized],
     }
+
+
+def _render_curation_episode_page(result: dict[str, object]) -> str:
+    episode = result["episode"]
+    page = cast(dict[str, object], result["items"])
+    items = cast(list[object], page["items"])
+    total = cast(int, page["total"])
+    limit = cast(int, page["limit"])
+    offset = cast(int, page["offset"])
+    for count in range(len(items), 0, -1):
+        payload = {
+            "episode": episode,
+            "items": {
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "returned": count,
+                "next_offset": offset + count if offset + count < total else None,
+                "items": items[:count],
+            },
+        }
+        serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        if len(serialized.encode("utf-8")) <= _MAX_RESPONSE_BYTES:
+            return serialized
+    return _render({"status": "response_limited", "next_offset": offset})
 
 
 def _render_bounded_page(total: int, limit: int, offset: int, items: Iterable[Any]) -> str:

@@ -156,10 +156,27 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 "semantic_task_get",
                 "semantic_results_submit",
                 "semantic_results",
+                "curation_create",
+                "curation_list",
+                "curation_get",
+                "episode_list",
+                "episode_get",
+                "curation_candidates",
+                "curation_reviews",
+                "curation_apply",
+                "curation_projection",
+                "curation_progress",
             } <= tool_names
-            assert len(tool_names) == 30
+            assert len(tool_names) == 40
             described = _decode(await client.call_tool("describe", {}))
-            assert described["schema_version"] == 5
+            assert described["schema_version"] == 6
+            assert described["i5_curation"]["rules_version"] == "i5a-curation-1"
+            assert described["i5_curation"]["edit_operations_max"] == 200
+            assert "relation_update" in described["i5_curation"]["operations"]
+            assert described["i5_curation"]["review_kinds"] == [
+                "relation",
+                "author_override",
+            ]
             assert described["semantic_classification"]["rubric_version"] == (
                 "i4b-semantic-classification-1"
             )
@@ -727,6 +744,114 @@ async def _exercise_mcp(tmp_path: Path) -> None:
             )
             assert result_readback["total"] == 1
             assert result_readback["items"][0]["work_belonging"] == "target"
+
+            curation_order = [
+                {
+                    "parse_id": article_parse_id,
+                    "order_state": "provisional",
+                    "order_source": "agent",
+                    "evidence": "fictional caller-supplied sequence",
+                }
+            ]
+            curation_args = {
+                "project_id": project_id,
+                "classification_run_id": classification["id"],
+                "semantic_result_ids": [first_submit["id"]],
+                "article_order": curation_order,
+                "actor_label": "fixture-agent",
+            }
+            created_curation = _decode(await client.call_tool("curation_create", curation_args))
+            reused_curation = _decode(await client.call_tool("curation_create", curation_args))
+            assert created_curation["reused"] is False
+            assert reused_curation["id"] == created_curation["id"]
+            assert reused_curation["reused"] is True
+            curation_reviews = _decode(
+                await client.call_tool(
+                    "curation_reviews",
+                    {"project_id": project_id, "curation_run_id": created_curation["id"]},
+                )
+            )
+            assert curation_reviews["total"] == 0
+            curation_list = _decode(
+                await client.call_tool("curation_list", {"project_id": project_id})
+            )
+            assert curation_list["total"] == 1
+            curation_status = _decode(
+                await client.call_tool(
+                    "curation_get",
+                    {"project_id": project_id, "curation_run_id": created_curation["id"]},
+                )
+            )
+            episode_page = _decode(
+                await client.call_tool(
+                    "episode_list",
+                    {"project_id": project_id, "curation_run_id": created_curation["id"]},
+                )
+            )
+            assert episode_page["total"] == 1
+            episode = episode_page["items"][0]
+            episode_detail = _decode(
+                await client.call_tool(
+                    "episode_get",
+                    {
+                        "project_id": project_id,
+                        "curation_run_id": created_curation["id"],
+                        "episode_id": episode["id"],
+                    },
+                )
+            )
+            assert episode_detail["items"]["total"] == 2
+            candidates = _decode(
+                await client.call_tool(
+                    "curation_candidates",
+                    {"project_id": project_id, "curation_run_id": created_curation["id"]},
+                )
+            )
+            assert candidates["total"] == 0
+            curation_item = episode_detail["items"]["items"][0]
+            edit_args = {
+                "project_id": project_id,
+                "curation_run_id": created_curation["id"],
+                "expected_revision": 0,
+                "actor_label": "fixture-agent",
+                "operations": [
+                    {
+                        "type": "items_update",
+                        "item_ids": [curation_item["id"]],
+                        "acceptance": "included",
+                        "role": "main",
+                        "section": "main",
+                        "reason": "fictional reviewed inclusion",
+                    }
+                ],
+            }
+            revision = _decode(await client.call_tool("curation_apply", edit_args))
+            replay_revision = _decode(await client.call_tool("curation_apply", edit_args))
+            assert revision["revision"] == 1
+            assert replay_revision["reused"] is True
+            projection = _decode(
+                await client.call_tool(
+                    "curation_projection",
+                    {
+                        "project_id": project_id,
+                        "curation_run_id": created_curation["id"],
+                        "body_item_id": curation_item["id"],
+                        "body_chars": 30,
+                    },
+                )
+            )
+            assert projection["items"][0]["acceptance"] == "included"
+            assert projection["body_chunk"]["returned_chars"] == len(
+                projection["body_chunk"]["text"]
+            )
+            assert curation_status["current_revision"] == 0
+            progress = _decode(
+                await client.call_tool(
+                    "curation_progress",
+                    {"project_id": project_id, "curation_run_id": created_curation["id"]},
+                )
+            )
+            assert progress["current_revision"] == 1
 
             body_page = _decode(
                 await client.call_tool(

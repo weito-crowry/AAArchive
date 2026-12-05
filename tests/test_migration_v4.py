@@ -30,6 +30,20 @@ _V4_TABLES = (
     "author_identities",
 )
 _V5_TABLES = ("semantic_results", "semantic_task_context", "semantic_tasks")
+_V6_TABLES = (
+    "curation_revisions",
+    "curation_author_overrides",
+    "curation_relations",
+    "curation_item_spans",
+    "curation_items",
+    "curation_seed_semantic_results",
+    "curation_seed_candidates",
+    "curation_seed_items",
+    "curation_episodes",
+    "curation_episode_articles",
+    "curation_run_semantic_results",
+    "curation_runs",
+)
 
 
 def _legacy_v3_workspace(root: Path) -> Path:
@@ -37,12 +51,14 @@ def _legacy_v3_workspace(root: Path) -> Path:
     artifact = RawStore(root).store(_RAW)
     with connect_database(workspace.db_path) as connection:
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        if version == 5:
+        if version == 6:
+            for table in _V6_TABLES:
+                connection.execute(f"DROP TABLE IF EXISTS {table}")
             for table in (*_V5_TABLES, *_V4_TABLES):
                 connection.execute(f"DROP TABLE IF EXISTS {table}")
             connection.execute("PRAGMA user_version = 3")
         elif version != 3:
-            raise AssertionError(f"expected a fresh v3 or v5 workspace, found {version}")
+            raise AssertionError(f"expected a fresh v3 or v6 workspace, found {version}")
         connection.execute(
             "INSERT INTO raw_artifacts VALUES (?, ?, ?, ?)",
             (artifact.sha256, artifact.size_bytes, artifact.relative_path, artifact.created_at),
@@ -178,7 +194,7 @@ def test_v3_migration_preserves_i1_i2_i3_and_raw_hash(tmp_path: Path) -> None:
 
     workspace = Workspace.open(root)
     with connect_database(workspace.db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
         assert _legacy_snapshot(connection) == before
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         table_names = {
@@ -187,6 +203,7 @@ def test_v3_migration_preserves_i1_i2_i3_and_raw_hash(tmp_path: Path) -> None:
         }
         assert set(_V4_TABLES) <= table_names
         assert set(_V5_TABLES) <= table_names
+        assert set(_V6_TABLES) <= table_names
     assert RawStore(root).read(hashlib.sha256(_RAW).hexdigest()) == _RAW
     assert migrate_workspace(root) is False
 
@@ -219,10 +236,10 @@ def test_failed_v3_to_v4_migration_rolls_back_ddl_and_data(
         assert not set(_V5_TABLES) & table_names
 
 
-def test_new_workspace_uses_schema_v5(tmp_path: Path) -> None:
+def test_new_workspace_uses_schema_v6(tmp_path: Path) -> None:
     workspace = Workspace.init(tmp_path / "new", "架空の新規fixture")
     with connect_database(workspace.db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
         assert (
             connection.execute(
                 """SELECT COUNT(*) FROM sqlite_master

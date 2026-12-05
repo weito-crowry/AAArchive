@@ -12,8 +12,8 @@
 | I3 | ChatGPT主導の探索・照合支援、MCP | I2 | 検索/取得/照合ツール、根拠付き原作対応 |
 | I4-A | 作者識別・決定的分類snapshot | I3 | schema v4、exact trip、掲載根拠、分類参照 |
 | I4-B | 外部Agent分類 | I4-A | 構造化task/result、検証、cache、文脈 |
-| I5 | 話構成・訂正関連・修正 | I4-B | 再利用可能な作品構成 |
-| I6 | 連続実行・出力・実証 | I5 | 再開、品質報告、章別JSON |
+| I5-A | 話構成・訂正・採否管理基盤 | I4-B | v6 snapshot、episode編集、根拠付きrevision |
+| I6 | 連続実行・出力・実証 | I5-A | 再開、品質報告、章別JSON |
 | I7 | 実証結果を基に拡張 | I6 | サイト追加、連携、必要なGUI等 |
 
 I1〜I3では小さい実際のまとめ記事を使って探索→照合を早期に試す。全サイト対応、全文検索、GUI完成を待たない。初期の構成が複雑過ぎる場合は必要な境界を保持しつつ削減する。
@@ -50,15 +50,15 @@ ChatGPT等の外部Agentが探索を主導する。候補の絞込み、取得�
 
 I4-Aは実装済みの[exact trip作者識別・決定的snapshot契約](i4-author-classification-design.md)に従う。明示parse/runを受け、stable post ID、掲載逆参照、既存判断、証拠矛盾、unknown/heldを保持する。作者識別・掲載状態・暫定work membership・post kind・採否を分離する。実運用scopeでの隔離実証は[I4-A実証記録](i4a-yaruobook-isolated-proof.md)に示す。
 
-I4-Bは[外部Agent意味分類契約](i4b-semantic-classification-design.md)に従い、schema v5、I4-A snapshotに紐づくimmutable task/result、ordinal順の前後context、fingerprint再利用、resultのscope/evidence/schema検証を実装する。外部Agentが明示的にtaskを取得・提出し、AAArchiveはProvider/LLMを呼ばない。I4-A・原本を変更せず、I5のepisode/訂正・補足/採否/exportは先取りしない。
+I4-Bは[外部Agent意味分類契約](i4b-semantic-classification-design.md)に従い、schema v5、I4-A snapshotに紐づくimmutable task/result、ordinal順の前後context、fingerprint再利用、resultのscope/evidence/schema検証を実装する。外部Agentが明示的にtaskを取得・提出し、AAArchiveはProvider/LLMを呼ばない。I4-A・原本を変更しない。
 
 I4-A受入は架空fixtureのidentity・重複掲載・観測競合・判断履歴・不正run検証、および隔離SQLite backupでの実作品集計。I4-B受入は架空fixtureで同作者別作品、対象chat/notice/setting/correction、reader、unknownを構造化resultとして保存し、不正scope/schema/evidence、atomic batch、task/result再利用、context/chunk、v4→v5保全を検証する。実作品workspaceのmigration・Agent分類result保存はレビュー/merge後に行う。
 
-## 7. I5: 構成と修正
+## 7. I5-A: 構成・訂正・採否管理基盤
 
-記事を核に話を組み立て、非連続投稿集合・複数スレッド・話順/投稿順、訂正・補足関係、採否、manual overrideを管理する。CLI/構造化操作で確認・修正する。
+schema v6と[I5-A実装契約](i5-curation-design.md)を実装した。明示I4-A run/semantic result/article orderから、1記事1暫定episode・掲載occurrence・未掲載作者候補・held/unknown診断を原文参照だけでseedする。revision付きatomic edit、episode統合/分割/順序、本文/補足section、採否/role、Unicode span、訂正/補足/重複/導入参照、post単位author override、effective projection、CLI/MCPのページング・診断を備える。
 
-受入: 話跨ぎ、複数作品混在、境界外の訂正、同一投稿の導入参照、除外保持、エピソード順変更、再解析後の手動修正保持。原本を変更しない。判定不能を隠さない。
+架空fixtureでは同じ記事内一括採否、episode merge/split、複合AA Unicode span、訂正projection、author override、atomic/replay、ページ/応答上限を検証する。I4-A/B・parse/rawは不変のまま扱う。実作品の意味判断・記事単位の順序根拠確定・全話の採否はAgent側で行う。I6 exportと本番migrationはこの実装単位に含めない。
 
 ## 8. I6: 統合実証
 

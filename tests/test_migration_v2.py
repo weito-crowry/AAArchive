@@ -44,6 +44,20 @@ _V4_TABLES = (
     "author_identities",
 )
 _V5_TABLES = ("semantic_results", "semantic_task_context", "semantic_tasks")
+_V6_TABLES = (
+    "curation_revisions",
+    "curation_author_overrides",
+    "curation_relations",
+    "curation_item_spans",
+    "curation_items",
+    "curation_seed_semantic_results",
+    "curation_seed_candidates",
+    "curation_seed_items",
+    "curation_episodes",
+    "curation_episode_articles",
+    "curation_run_semantic_results",
+    "curation_runs",
+)
 
 
 def _v1_workspace(tmp_path: Path) -> tuple[Path, SourceSeed, FetchRecord, bytes, str]:
@@ -65,7 +79,7 @@ def _v1_workspace(tmp_path: Path) -> tuple[Path, SourceSeed, FetchRecord, bytes,
         charset_hint="utf-8",
     )
     with connect_database(workspace.db_path) as connection:
-        for table in _V5_TABLES + _V4_TABLES + _V3_TABLES + _V2_TABLES:
+        for table in _V6_TABLES + _V5_TABLES + _V4_TABLES + _V3_TABLES + _V2_TABLES:
             connection.execute(f"DROP TABLE {table}")
         connection.execute("PRAGMA user_version = 1")
     return root, seed, fetch, content, artifact.relative_path
@@ -86,7 +100,7 @@ def test_migrate_v1_preserves_i1_records_and_raw_bytes(tmp_path: Path) -> None:
     assert artifact.relative_path == relative_path
     assert RawStore(root).read(fetch.artifact_sha256) == content
     with connect_database(workspace.db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
         assert connection.execute("SELECT COUNT(*) FROM parse_records").fetchone()[0] == 0
 
 

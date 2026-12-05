@@ -1,6 +1,6 @@
 # データモデル・入出力仕様
 
-状態: DRAFT / 論理モデル初版。I4-A schema v4とI4-B schema v5の物理実装は追加済み。この文書は他の未実装領域も含み、全体の承認状態を表さない。
+状態: DRAFT / 論理モデル初版。I4-A schema v4、I4-B schema v5、I5-A schema v6の物理実装は追加済み。この文書は他の未実装領域も含み、全体の承認状態を表さない。
 
 ## 1. 正本と派生情報
 
@@ -75,6 +75,14 @@ actor、listing、work membership、post kind、acceptanceは独立した状態�
 schema v5はI4-Aのclassification run/postを変更せず、`semantic_tasks`、`semantic_task_context`、`semantic_results`を追加する。taskは明示post単位でI4-A snapshot fingerprint、代表観測、ordinal前後context、body digest、window、rubric、Agent profileを識別する。task DBには原本文をコピーせず、既存観測を参照する。取得時に参照本文digestを再検証する。
 
 resultはtaskごと1件のimmutable分類としてwork belongingとpost kind、それぞれの理由、task内 evidence refs、confidence/hold、Agent provenanceを保持する。I4-Aのactor/listing/work/kind/acceptance値とは並存し、I4-Aへ反映しない。task未提出と、unknownを含むresult提出済み状態は別に扱う。同条件はfingerprintで再利用し、異なるresultを同一taskへ上書きしない。I5は利用するresult集合を明示選択する。詳細は[I4-B意味分類契約](i4b-semantic-classification-design.md)。
+
+### I5-A schema v6の作品構成curation
+
+v6は既存v5を保持し、`curation_runs`、明示result集合、`curation_episodes`、記事対応、immutable seedと候補参照、現在の`curation_items`、Unicode body spans、訂正/補足等のrelations、post単位author override、revision履歴を追加する。初期seedと現在編集状態を分ける一方、全snapshot複製や汎用event streamは持たない。
+
+curation fingerprintはproject/run fingerprint、選択semantic result fingerprint集合、記事parse fingerprint・明示順・順序根拠、規則版を識別する。同じ入力は既存curationを再利用し、revisionを巻き戻さない。各記事を1暫定episodeとし、各掲載行をstable post/選択観測/listed ID/ordinal/照合候補へ逆参照する。原作本文は格納せずdigestとparse/ordinal参照のみを持つ。未掲載target-authorは別のunassigned itemとして保存し、所属episodeと採否は未知/pendingとする。
+
+section（main/supplement/none）、role、acceptance（included/excluded/pending）は別軸である。補足sectionはprojection時に本文の後へ配置する。複合レスの採用範囲は保存本文のUnicode code point半開区間としてdigestに束縛する。訂正はsource/target、evidence、status、target digest/spanとsource-body参照または明示literalを保持し、原作観測を更新しない。作者overrideは特定postと選択観測・body digest・同run evidenceに限定し、I4-A値と併存する。入力が変化したoverride/relation/body参照はprojectionでstaleとして示す。編集はbase revision/fingerprint付きでatomicに保存し、同一再送を再利用、古いbase revisionを拒否する。操作上限・状態・APIは[I5-A設計](i5-curation-design.md)。
 
 ## 4. 識別・順序
 
