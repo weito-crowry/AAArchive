@@ -4,7 +4,7 @@ AA作品の原作探索・収集・整理基盤。利用者は作品とまとめ
 
 ## 現在の状態
 
-設計文書全体はDRAFTのまま。I0/I1の品質基盤・原本取得、I2-A/B/C/Dの共通解析モデル、I3-A/Bの探索・照合サービスとMCP、I4-Aの決定的作者識別・分類snapshot、I4-Bの外部Agent意味分類task/result基盤、I5-Aの話構成・訂正/補足・採否管理基盤を実装した。新規workspaceはschema v6を使う。I3-Cやる夫BOOK実運用のcloseoutは[記録](docs/i3-yaruobook-operational-closeout.md)、I4-Aの契約と隔離実証は[設計](docs/i4-author-classification-design.md)・[実証記録](docs/i4a-yaruobook-isolated-proof.md)、I4-Bの契約は[設計](docs/i4b-semantic-classification-design.md)、I5-Aの契約は[設計](docs/i5-curation-design.md)を参照する。初期実証対象「文化汚染（サブカル）なのは」の実作品構成判断とI6 exportは未実施。
+設計文書全体はDRAFTのまま。I0/I1の品質基盤・原本取得、I2-A/B/C/Dの共通解析モデル、I3-A/Bの探索・照合サービスとMCP、I4-Aの決定的作者識別・分類snapshot、I4-Bの外部Agent意味分類task/result基盤、I5-Aの話構成・訂正/補足・採否管理基盤、I6-Aのread-only小説化データ出力を実装した。新規workspaceはschema v6を使う。I3-Cやる夫BOOK実運用のcloseoutは[記録](docs/i3-yaruobook-operational-closeout.md)、I4-Aの契約と隔離実証は[設計](docs/i4-author-classification-design.md)・[実証記録](docs/i4a-yaruobook-isolated-proof.md)、I4-Bの契約は[設計](docs/i4b-semantic-classification-design.md)、I5-Aの契約は[設計](docs/i5-curation-design.md)、I6-Aの契約と実作品隔離出力は[設計](docs/superpowers/specs/2026-12-07-i6a-novel-export-design.md)・[closeout](docs/i6a-novel-export-closeout.md)を参照する。
 
 ## 開発環境
 
@@ -99,10 +99,10 @@ I3は[ChatGPT主導探索・照合設計（DRAFT）](docs/i3-agent-discovery-des
 - `DiscoveryService`は保存済みboard/thread/post observationとlisted postを、件数・offset付きで検索する。title、board、thread key、レス番号、trip、uid、原作日時、本文文字列をフィルタに使い、検索結果はparse IDと永続観測IDの参照を返す。本文サンプルは短く、原文のAA空白は保持する。
 - `match_article`は1記事と最大20件のthread parseを決定的に比較する。候補索引は元番号、本文完全一致・NFC/改行一致、日時+trip、日時+uidの和集合を使い、候補group内の全観測を従来どおり比較する。完全一致と限定正規化を別証拠で記録し、空/欠落/削除、短文、メタ矛盾、曖昧・不一致を区別する。弱い証拠だけでは`matched`にしない。同じthread/postの再観測を別候補へ重複させず、partial parseも利用する。ChatGPT/人間の採用・棄却・保留は機械判定と分離して追記し、以前の判断を上書きしない。`match_get`は各根拠のparse IDとページoffsetを返すため、必要な原文は`parsed_get`で該当位置だけ取得できる。
 - `match_articles`は明示された記事parse IDを最大10件、thread parse候補poolを最大50件受け取り、本文を読まず各parse内の全投稿日時から範囲を作る。`YYYY/MM/DD(曜日) HH:MM:SS`だけを厳密に解釈し、曜日と実日付も照合する。記事側日時の欠落・未対応形式は`article_datetime_missing`/`article_datetime_unparseable`等の理由で`held`にする。thread側の欠落・未対応日時は`thread_datetime_missing_conservative_include`/`thread_datetime_unparseable_conservative_include`等を個別に示し、候補から除外しない。完全な日時範囲が重なるparseを選び、20件を超える場合や候補なしも理由付き`held`として返す。記事ごとに既存`match_article`を順次呼び出し、成功runは個別に保存・再利用する。失敗した記事があっても後続記事を処理する。自動取得、採用、分類は行わない。
-- MCPツールはI3の取得・解析・探索・照合、I4-A/Bの分類、I5-Aのcuration操作を提供する。現在は計40 tools。I4-A分類は最大thread parse 50件、article parse/run 200件、I4-B task作成/結果提出は各20件。I5-Aはcuration snapshot作成、episode/candidate/review/projection閲覧、revision付き最大200操作のatomic batchを提供し、通常応答から本文を省く。各工程は独立したservice/repositoryを使う。
+- MCPツールはI3の取得・解析・探索・照合、I4-A/Bの分類、I5-Aのcuration操作、I6-Aのrevision固定小説化データ読取を提供する。現在は計41 tools。I4-A分類は最大thread parse 50件、article parse/run 200件、I4-B task作成/結果提出は各20件。I5-Aはcuration snapshot作成、episode/candidate/review/projection閲覧、revision付き最大200操作のatomic batchを提供し、通常応答から本文を省く。各工程は独立したservice/repositoryを使う。
 - MCPのworkspaceは`AAARCHIVE_WORKSPACE_ROOTS`で明示したroot本体と直下workspaceから登録する。rootを既存I2 workspace自身に指定する方法と、親rootにworkspaceを置く方法を使える。呼出側は返されたproject IDだけを渡し、任意path読取りやコマンド実行はできない。
 - `acquire_parse`は明示したHTTP(S) URLを順次最大2件取得し、I1のcache・retry・サイズ/redirect制限を使う。MCP経路ではloopback/private/link-local等の宛先とredirect先を拒否する。HTTP失敗、partial parse、unsupported parseを個別に返す。
-- 応答は60 KiB以下。検索ページは最大50件、候補一覧は最大10件、照合ページは最大20件。`match_articles`の上限は記事parse 10件、候補pool 50件、記事ごとの照合候補20件。本文は既定で省略し、`parsed_get`で1投稿ずつ明示取得する。本文chunkは要求最大12,000文字（既定4,000文字）で、offset・次offset・全長・省略状態を返す。
+- 応答は60 KiB以下。検索ページは最大50件、候補一覧は最大10件、照合ページは最大20件。`match_articles`の上限は記事parse 10件、候補pool 50件、記事ごとの照合候補20件。取得原本の本文は既定で省略し、`parsed_get`で明示取得する。本文chunkは要求最大12,000文字（既定4,000文字）で、offset・次offset・全長・省略状態を返す。I6-Aの`novel_episode_page`はincluded投稿を話順でまとめ、60 KiB以下の応答で継続offsetとrevisionを返す。
 - I4-Bは作成/提出最大20件、task取得最大10 ID、context前後各0–5（既定2）、inline本文は各context最大1,000文字。60 KiBを超えないようUTF-8 JSON全体を計測し、ページのtask数または本文chunk長を明示的に減らして次offsetを返す。さらに必要な本文はtaskの`parsed_get_reference`/`next_parsed_get_reference`（`limit=1`）から取得する。resultはtaskごとimmutableで、同一result再送のみ再利用される。
 
 ### ローカル起動とプロトコル確認
@@ -260,7 +260,7 @@ MCPは`semantic_task_create`（最大20 post ID、同条件再利用）、`seman
 
 schema v6は、指定したI4-A run、同run内の選択semantic result IDs、順序根拠付き記事parse列から再利用可能なcuration snapshotを作る。1記事を1 episodeの暫定seedとし、掲載行は記事内の掲載順で別occurrenceとして保持する。未照合/held行と未掲載対象作者候補も本文を複製せず参照として残す。記事順は取得ID順から推定せず、保存済み目次・Agent指定・仮順・不明を区別する。入力が同じなら既存revisionを維持したままsnapshotを再利用する。
 
-`curation_apply`は期待revision付きの最大200操作を一括検証・保存する。記事単位の一括採否、話の作成/統合/分割/順序変更、投稿の移動/並替/追加/除外、本文/補足section、Unicode code point span、訂正/補足/重複/導入参照、post単位author overrideを扱う。採否と役割・sectionは別軸。revisionは最大10,000 item IDを対象とするbulk操作を受け、同じrequestの再送は冪等、古いrevisionは拒否する。I4-A判定とoverlayは両方表示し、原作本文は不変。訂正適用後の本文はprojectionで読み出せるが、I6 exportは行わない。
+`curation_apply`は期待revision付きの最大200操作を一括検証・保存する。記事単位の一括採否、話の作成/統合/分割/順序変更、投稿の移動/並替/追加/除外、本文/補足section、Unicode code point span、訂正/補足/重複/導入参照、post単位author overrideを扱う。採否と役割・sectionは別軸。revisionは最大10,000 item IDを対象とするbulk操作を受け、同じrequestの再送は冪等、古いrevisionは拒否する。I4-A判定とoverlayは両方表示し、原作本文は不変。訂正適用後の本文はprojectionで読み出せる。I6-Aは指定revisionをread-onlyでexportする。
 
 MCPは上記に加えて`curation_reviews`で訂正・補足・重複・導入参照とpost限定author overrideのpending/applied/rejected/active/superseded/stale状態を検索できる。candidate/review一覧は本文を省略する。I5-Aは計10 MCP toolsを追加する。MCPとCLIは60 KiB応答上限、最大100件のページ、本文chunk最大12,000 Unicode文字を使う。隔離実作品のmigration/seed/edit受入は[証跡](docs/i5a-yaruobook-isolated-proof.md)を参照。CLIの主な入口:
 
@@ -274,9 +274,12 @@ uv run aaarchive curation reviews --workspace .\workspace --curation-run-id 1 --
 uv run aaarchive curation apply --workspace .\workspace --input-json .\curation-edits.json
 uv run aaarchive curation projection --workspace .\workspace --curation-run-id 1 --episode-id 1
 uv run aaarchive curation progress --workspace .\workspace --curation-run-id 1
+uv run aaarchive curation export --workspace .\workspace --curation-run-id 1 --expected-revision 160 --output .\workspace\exports\novel-run1-rev160
 ```
 
 `curation-input.json`は明示した全article parseについて`parse_id`、`order_state`、`order_source`、`evidence`、必要なら`aggregate_index_entry_id`を指定する。`saved_index`はDB内の同一projectにある目次entryと記事URLを検証する。`order_state=unknown`はepisode orderを未設定で保持する。`curation-edits.json`は`curation_run_id`、`expected_revision`、`actor_label`、`operations`を含める。operation契約、上限、stale診断は[I5-A設計](docs/i5-curation-design.md)を参照する。
+
+I6-A exportは全active episodeに1つのmanifestとepisode順の`episode-NNNN.json`を作る。`--episode-id`を加えると1話だけを同じschemaで出力する。既存destinationは拒否し、included main/supplementだけを本文として含め、他状態は本文なし診断に残す。`source_status=partial`でも出力し、article coverage、order、held/pending/staleなどの状態を明記する。MCPの`novel_episode_page`は`expected_revision`を必須とし、`next_cursor.item_offset`と`body_offset`を次の呼出しへ渡して1話を順序どおり再構成する。payload schema・境界条件・実作品隔離実証は[I6-A設計](docs/superpowers/specs/2026-12-07-i6a-novel-export-design.md)と[closeout](docs/i6a-novel-export-closeout.md)を参照する。
 
 ## やる夫BOOK（yaruobook.jp）I2 adapter
 

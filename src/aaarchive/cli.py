@@ -11,6 +11,7 @@ from typing import Any, cast
 
 from aaarchive import __version__
 from aaarchive.acquisition import AcquisitionService
+from aaarchive.curation.novel_export import NovelExportService
 from aaarchive.curation.service import CurationService
 from aaarchive.errors import InputValidationError, WorkspaceError
 from aaarchive.links import LinkFilter, LinkService
@@ -143,6 +144,14 @@ def build_parser() -> argparse.ArgumentParser:
     projection.add_argument("--body-offset", type=int, default=0)
     projection.add_argument("--body-chars", type=int, default=0)
     _add_page_arguments(projection)
+    curation_export = curation_commands.add_parser(
+        "export", help="revisionを指定して小説化用JSONをexportする"
+    )
+    curation_export.add_argument("--workspace", type=Path, required=True)
+    curation_export.add_argument("--curation-run-id", type=int, required=True)
+    curation_export.add_argument("--expected-revision", type=int, required=True)
+    curation_export.add_argument("--episode-id", type=int)
+    curation_export.add_argument("--output", type=Path, required=True)
     curation_progress = curation_commands.add_parser(
         "progress", help="curationの診断集計を表示する"
     )
@@ -254,6 +263,14 @@ def _dispatch(arguments: argparse.Namespace) -> tuple[dict[str, object], int]:
     if arguments.command == "curation":
         curation_workspace = Workspace.open(arguments.workspace)
         curation_service = CurationService(curation_workspace)
+        if arguments.curation_command == "export":
+            export_result = NovelExportService(curation_workspace).export(
+                arguments.curation_run_id,
+                expected_revision=arguments.expected_revision,
+                output_dir=arguments.output,
+                episode_id=arguments.episode_id,
+            )
+            return {"status": "succeeded", **export_result}, 0
         if arguments.curation_command == "create":
             curation_input = _read_json_object(arguments.input_json)
             _require_json_keys(

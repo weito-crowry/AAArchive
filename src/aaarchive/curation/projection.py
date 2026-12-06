@@ -208,6 +208,7 @@ class CurationProjection:
             "listed_ordinal": _optional_int(row["listed_ordinal"]),
             "resolution_status": _optional_string(row["resolution_status"]),
             "eligibility": _optional_string(row["eligibility"]),
+            "reason_code": _optional_string(row["reason_code"]),
             "source_body_sha256": body_sha,
             "selected_spans": [
                 {
@@ -222,21 +223,26 @@ class CurationProjection:
             "stale": stale,
         }
 
-    def _effective_body(self, connection: sqlite3.Connection, item_id: int, run_id: int) -> str:
+    def effective_segments(
+        self, connection: sqlite3.Connection, item_id: int, run_id: int
+    ) -> list[dict[str, object]]:
+        """Return the existing effective projection with selected-span boundaries intact."""
         item = _item_row(connection, run_id, item_id)
         body = _item_body(connection, item)
         digest = _sha256_text(body)
         spans = connection.execute(
-            "SELECT start_cp, end_cp, body_sha256 FROM curation_item_spans "
+            "SELECT ordinal, start_cp, end_cp, body_sha256 FROM curation_item_spans "
             "WHERE curation_item_id=? ORDER BY ordinal",
             (item_id,),
         ).fetchall()
         if any(str(span["body_sha256"]) != digest for span in spans):
             raise InputValidationError("selected text spans are stale against the source body")
         sections = (
-            [(0, len(body))]
+            [(1, 0, len(body))]
             if not spans
-            else [(int(span["start_cp"]), int(span["end_cp"])) for span in spans]
+            else [
+                (int(span["ordinal"]), int(span["start_cp"]), int(span["end_cp"])) for span in spans
+            ]
         )
         relations = connection.execute(
             """SELECT * FROM curation_relations WHERE curation_run_id=? AND target_item_id=?
@@ -251,7 +257,7 @@ class CurationProjection:
             start, end = int(relation["target_start_cp"]), int(relation["target_end_cp"])
             if end > len(body) or start >= end:
                 raise InputValidationError("applied correction span is invalid")
-            if not any(left <= start and end <= right for left, right in sections):
+            if not any(left <= start and end <= right for _ordinal, left, right in sections):
                 raise InputValidationError("applied correction is outside the selected text spans")
             if str(relation["replacement_kind"]) == "literal":
                 replacement = str(relation["replacement_text"])
@@ -259,14 +265,34 @@ class CurationProjection:
                 source = _item_row(connection, run_id, int(relation["source_item_id"]))
                 replacement = _item_body(connection, source)
             patches.append((start, end, replacement))
-        chunks: list[str] = []
-        for left, right in sections:
+        segments: list[dict[str, object]] = []
+        effective_offset = 0
+        for ordinal, left, right in sections:
             selected = body[left:right]
             for start, end, replacement in reversed(patches):
                 if left <= start and end <= right:
                     selected = selected[: start - left] + replacement + selected[end - left :]
-            chunks.append(selected)
-        return "".join(chunks)
+            next_offset = effective_offset + len(selected)
+            segments.append(
+                {
+                    "ordinal": ordinal,
+                    "start_cp": left,
+                    "end_cp": right,
+                    "effective_start_cp": effective_offset,
+                    "effective_end_cp": next_offset,
+                    "source_sha256": digest,
+                    "effective_text": selected,
+                    "effective_sha256": _sha256_text(selected),
+                }
+            )
+            effective_offset = next_offset
+        return segments
+
+    def _effective_body(self, connection: sqlite3.Connection, item_id: int, run_id: int) -> str:
+        return "".join(
+            str(segment["effective_text"])
+            for segment in self.effective_segments(connection, item_id, run_id)
+        )
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:

@@ -167,7 +167,7 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 "curation_projection",
                 "curation_progress",
             } <= tool_names
-            assert len(tool_names) == 40
+            assert len(tool_names) == 41
             described = _decode(await client.call_tool("describe", {}))
             assert described["schema_version"] == 6
             assert described["i5_curation"]["rules_version"] == "i5a-curation-1"
