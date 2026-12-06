@@ -23,7 +23,7 @@ I5-Aで確定したcuration revisionから、執筆agentが一話ずつ取得で
 
 segmentはUnicode code pointのsource半開区間、effective textの連結内半開区間、訂正後segment textとSHAを持つ。全体effective textは従来projectionと同一になる。source text自体を整形・trimせず、JSON decode後に先頭末尾空白、改行、tab、全角空白を保持する。relationのreason/evidence JSON/referenceは本文とは別のprovenance objectとして保持する。
 
-診断itemは本文を含めず、acceptance/eligibility/stale/reason/source locatorを含む。未知順、partial/unknown coverage、未解決状態があってもexport自体は許可し、manifestと診断に明記する。stale itemは執筆本文へ含めず診断へ出す。partial sourceは失敗扱いにしない。既存projectionで本文取得自体が整合しない場合、CLI公開前に一時出力を破棄してエラーにする。
+診断itemは本文を含めず、acceptance/eligibility/stale/reason/source locatorを含む。未知順、partial/unknown coverage、未解決状態があってもexport自体は許可し、manifestと診断に明記する。stale itemは執筆本文へ含めず診断へ出す。partial sourceは失敗扱いにしない。個別included itemの`effective_segments`が`InputValidationError`を返した場合は、そのitemをstaleとして本文から除き、`body_unavailable`診断に記録して残りのitem/episodeのexportを続ける。revision検証、DB読取、その他の予期しない失敗ではstaging directoryを破棄し、出力directoryを公開しない。
 
 manifestはformat/schema version、project/run/revision、全episode数と出力対象、順序、export対象episode集計とrun全体集計、unassigned itemの本文なし診断、source completeness、episodeファイルごとの相対file name・SHA-256・item countを持つ。未割当行は執筆本文に混ぜない。file nameは順序に基づく固定数字形式とし、titleや作品情報をパスへ使わない。
 
