@@ -67,4 +67,4 @@
 - [x] Document CLI/MCP examples, versioned payload, partial/unknown handling, production counts, and the partial-source constraint.
 - [x] On a SQLite Backup API copy of the named workspace, run the CLI export for all 120 episodes at revision 160. Verify included/excluded/applied/rejected/pending/stale totals, per-episode included counts, corrected text, multispan boundaries, and every manifest file hash; keep output under ignored `workspace/exports`.
 - [x] Run `uv run pytest -n auto`, `uv run pytest -n 0`, Ruff check/format, `uv run mypy`, size check, and `git diff --check`; read each final exit code.
-- [ ] Review changed files, commit and push the feature branch. Do not merge main or restart MCP.
+- [x] Review changed files, commit and push the feature branch. Do not merge main or restart MCP.
