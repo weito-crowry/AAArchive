@@ -123,6 +123,12 @@ def required_text(value: object, label: str, maximum: int) -> str:
     return value.strip()
 
 
+def required_preserved_text(value: object, label: str, maximum: int) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+        raise InputValidationError(f"{label} must be non-empty and at most {maximum} characters")
+    return value
+
+
 def optional_text(value: object, label: str, maximum: int) -> str | None:
     if value is None:
         return None

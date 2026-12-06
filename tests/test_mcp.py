@@ -829,6 +829,62 @@ async def _exercise_mcp(tmp_path: Path) -> None:
             replay_revision = _decode(await client.call_tool("curation_apply", edit_args))
             assert revision["revision"] == 1
             assert replay_revision["reused"] is True
+            failed_batch = await client.call_tool(
+                "curation_apply",
+                {
+                    "project_id": project_id,
+                    "curation_run_id": created_curation["id"],
+                    "expected_revision": 1,
+                    "actor_label": "fixture-agent",
+                    "operations": [
+                        {
+                            "type": "items_update",
+                            "item_ids": [curation_item["id"]],
+                            "acceptance": "excluded",
+                            "reason": "fictional earlier edit",
+                        },
+                        {
+                            "type": "items_update",
+                            "item_ids": [curation_item["id"]],
+                            "acceptance": "invalid",
+                            "reason": "fictional invalid edit",
+                        },
+                    ],
+                },
+            )
+            assert failed_batch.is_error
+            error_text = "\n".join(
+                str(getattr(block, "text", "")) for block in failed_batch.content
+            )
+            assert "Error executing tool curation_apply" in error_text
+            assert "operation index 1" in error_text
+            assert "type=items_update" in error_text
+            assert "acceptance" in error_text
+            assert "Traceback" not in error_text
+            assert "D:\\" not in error_text
+            batch_error = await client.call_tool(
+                "curation_apply",
+                {
+                    "project_id": project_id,
+                    "curation_run_id": created_curation["id"],
+                    "expected_revision": 1,
+                    "actor_label": "fixture-agent",
+                    "operations": [],
+                },
+            )
+            assert batch_error.is_error
+            batch_error_text = "\n".join(
+                str(getattr(block, "text", "")) for block in batch_error.content
+            )
+            assert "operations requires 1-200 entries" in batch_error_text
+            assert "operation index" not in batch_error_text
+            current_curation = _decode(
+                await client.call_tool(
+                    "curation_get",
+                    {"project_id": project_id, "curation_run_id": created_curation["id"]},
+                )
+            )
+            assert current_curation["current_revision"] == 1
             projection = _decode(
                 await client.call_tool(
                     "curation_projection",

@@ -19,7 +19,7 @@ from aaarchive.curation.models import (
     CurationRunPage,
 )
 from aaarchive.curation.repository import CURATION_RULES_VERSION, CurationRepository
-from aaarchive.errors import InputValidationError
+from aaarchive.errors import CurationOperationError, InputValidationError
 from aaarchive.workspace import Workspace
 
 MAX_ARTICLE_ORDER = 200
@@ -295,15 +295,18 @@ class CurationService:
         if not operations or len(operations) > MAX_EDIT_OPERATIONS:
             raise InputValidationError(f"operations requires 1-{MAX_EDIT_OPERATIONS} entries")
         normalized: list[dict[str, object]] = []
-        for operation in operations:
+        for index, operation in enumerate(operations):
             if not isinstance(operation, Mapping) or not isinstance(operation.get("type"), str):
-                raise InputValidationError("each operation must be an object with a type")
+                operation_type = "unknown"
+                raise CurationOperationError(
+                    index, operation_type, "operation must be an object with a string type"
+                )
             kind = str(operation["type"])
             allowed = _OPERATION_FIELDS.get(kind)
             if allowed is None:
-                raise InputValidationError(f"unsupported curation operation: {kind}")
+                raise CurationOperationError(index, "unsupported", "unsupported operation type")
             if set(operation) - allowed:
-                raise InputValidationError(f"{kind} contains an unknown field")
+                raise CurationOperationError(index, kind, "operation contains an unknown field")
             normalized.append(dict(operation))
         self.get(run_id)
         request = {

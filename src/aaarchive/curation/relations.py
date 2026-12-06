@@ -3,7 +3,7 @@
 import sqlite3
 from collections.abc import Mapping
 
-from aaarchive.curation.limits import MAX_BODY_CHARS
+from aaarchive.curation.limits import MAX_BODY_CHARS, MAX_RELATION_EVIDENCE
 from aaarchive.curation.relation_support import (
     ensure_no_correction_overlap,
     item_body,
@@ -20,6 +20,7 @@ from aaarchive.curation.validation import (
     positive_id,
     positive_ids,
     positive_or_zero,
+    required_preserved_text,
     required_text,
     sha256_text,
 )
@@ -72,7 +73,7 @@ def update_pending_correction(
         operation.get("replacement_kind"), {"source_body", "literal"}, "replacement_kind"
     )
     if replacement_kind == "literal":
-        replacement_text: str | None = required_text(
+        replacement_text: str | None = required_preserved_text(
             operation.get("replacement_text"), "replacement_text", MAX_BODY_CHARS
         )
         source_digest = optional_string(relation["source_body_sha256"])
@@ -95,8 +96,10 @@ def update_pending_correction(
         stored_evidence.get("observation_ids", []), "stored evidence IDs", allow_empty=True
     )
     all_evidence = tuple(dict.fromkeys((*stored_ids, *added_evidence)))
-    if len(all_evidence) > 50:
-        raise InputValidationError("a correction relation accepts at most 50 evidence observations")
+    if len(all_evidence) > MAX_RELATION_EVIDENCE:
+        raise InputValidationError(
+            f"a correction relation accepts at most {MAX_RELATION_EVIDENCE} evidence observations"
+        )
     reason = required_text(operation.get("reason"), "reason", 500)
     connection.execute(
         """UPDATE curation_relations SET reason=?, evidence_json=?, source_body_sha256=?,

@@ -1174,7 +1174,7 @@ def test_unicode_spans_correction_projection_and_author_override_are_scoped(tmp_
             "target_start_cp": 0,
             "target_end_cp": 2,
             "replacement_kind": "literal",
-            "replacement_text": "序",
+            "replacement_text": " \u3000\t\n序\n\t\u3000 ",
         },
         {
             "type": "relation_add",
@@ -1194,7 +1194,7 @@ def test_unicode_spans_correction_projection_and_author_override_are_scoped(tmp_
             "classification_post_id": 202,
             "actor_status": "target_author",
             "body_sha256": other_sha,
-            "evidence_observation_ids": [1],
+            "evidence_observation_ids": [1, 1],
             "reason": "fictional explicit author evidence",
         },
     )
@@ -1208,13 +1208,19 @@ def test_unicode_spans_correction_projection_and_author_override_are_scoped(tmp_
         created.id, body_item_id=int(item_by_parse[2]["id"]), body_chars=100
     )
     body_chunk = cast(dict[str, object], projection["body_chunk"])
-    expected_body = "序" + body[2:3] + replacement_body + body[4:]
+    expected_body = " \u3000\t\n序\n\t\u3000 " + body[2:3] + replacement_body + body[4:]
     assert body_chunk["text"] == expected_body
     assert body_chunk["returned_chars"] == len(expected_body)
     with connect_database(workspace.db_path) as connection:
+        stored_replacement = connection.execute(
+            "SELECT replacement_text FROM curation_relations "
+            "WHERE curation_run_id=? AND target_start_cp=0",
+            (created.id,),
+        ).fetchone()[0]
         classified = connection.execute(
             "SELECT actor_status FROM post_classifications WHERE id=202"
         ).fetchone()[0]
+    assert stored_replacement == " \u3000\t\n序\n\t\u3000 "
     item = service.repository.list_items(
         created.id, limit=10, offset=0, episode_id=int(item_by_parse[3]["episode_id"])
     ).items
@@ -1599,7 +1605,7 @@ def test_span_update_must_retain_applied_correction_or_unapply_first(tmp_path: P
                 "target_start_cp": 0,
                 "target_end_cp": 2,
                 "replacement_kind": "literal",
-                "replacement_text": "序",
+                "replacement_text": " \u3000\t\n序\n\t\u3000 ",
             },
         ),
     )
@@ -1716,9 +1722,9 @@ def test_pending_correction_can_be_completed_and_applied_without_losing_history(
                 "target_start_cp": 0,
                 "target_end_cp": 2,
                 "replacement_kind": "literal",
-                "replacement_text": "序",
+                "replacement_text": " \u3000\t\n\u5e8f\n\t\u3000 ",
                 "reason": "fictional corrected text established",
-                "evidence_observation_ids": [2],
+                "evidence_observation_ids": [3, 2, 3],
             },
             {"type": "relation_status", "relation_id": pending.id, "status": "applied"},
         ),
@@ -1729,10 +1735,10 @@ def test_pending_correction_can_be_completed_and_applied_without_losing_history(
         if review.id == pending.id
     )
     assert applied.status == "applied"
-    assert applied.evidence_observation_ids == (1, 2)
+    assert applied.evidence_observation_ids == (1, 3, 2)
     projection = service.projection(created.id, body_item_id=items[101], body_chars=100)
     chunk = cast(dict[str, object], projection["body_chunk"])
-    assert chunk["text"] == "序" + body[2:]
+    assert chunk["text"] == " \u3000\t\n序\n\t\u3000 " + body[2:]
     with connect_database(workspace.db_path) as connection:
         revisions = connection.execute(
             "SELECT operations_json FROM curation_revisions WHERE curation_run_id=? "
@@ -1744,12 +1750,24 @@ def test_pending_correction_can_be_completed_and_applied_without_losing_history(
                 "SELECT evidence_json FROM curation_relations WHERE id=?", (pending.id,)
             ).fetchone()[0]
         )
+        stored_replacement = connection.execute(
+            "SELECT replacement_text FROM curation_relations WHERE id=?", (pending.id,)
+        ).fetchone()[0]
     assert json.loads(str(revisions[0]["operations_json"]))[0]["reason"] == (
         "fictional correction notice"
     )
     assert json.loads(str(revisions[0]["operations_json"]))[0]["evidence_observation_ids"] == [1]
     assert json.loads(str(revisions[1]["operations_json"]))[0]["type"] == "relation_update"
-    assert evidence == {"observation_ids": [1, 2]}
+    assert json.loads(str(revisions[1]["operations_json"]))[0]["evidence_observation_ids"] == [
+        3,
+        2,
+        3,
+    ]
+    assert json.loads(str(revisions[1]["operations_json"]))[0]["replacement_text"] == (
+        " \u3000\t\n序\n\t\u3000 "
+    )
+    assert stored_replacement == " \u3000\t\n序\n\t\u3000 "
+    assert evidence == {"observation_ids": [1, 3, 2]}
     with pytest.raises(InputValidationError, match="already exists"):
         service.apply(
             curation_run_id=created.id,
@@ -1784,3 +1802,353 @@ def test_pending_correction_can_be_completed_and_applied_without_losing_history(
         ),
     )
     assert service.reviews(created.id, relation_type="correction").total == 2
+
+
+def test_apply_deduplicates_only_evidence_ids_and_replays_the_same_request(
+    tmp_path: Path,
+) -> None:
+    workspace = _fixture(tmp_path / "duplicate-evidence")
+    service = CurationService(workspace)
+    created = service.create(
+        classification_run_id=1, semantic_result_ids=(1, 2), article_order=_order()
+    )
+    with connect_database(workspace.db_path) as connection:
+        connection.execute(
+            """INSERT INTO post_observations (
+                id, parse_id, post_id, ordinal, original_number, number_raw, header_raw,
+                name_raw, trip, datetime_raw, uid, body, locator, deleted, body_state
+            ) VALUES (99, 2, NULL, 1, 99, '99', 'header', 'Fictional', 'trip-fixture',
+                '2026/12/05', 'uid-99', 'out-of-run evidence', 'a:99', 0, 'present')"""
+        )
+        items = {
+            int(row["listed_post_id"]): int(row["id"])
+            for row in connection.execute(
+                "SELECT id, listed_post_id FROM curation_items "
+                "WHERE curation_run_id=? AND listed_post_id IS NOT NULL",
+                (created.id,),
+            )
+        }
+        episode_id = int(
+            connection.execute(
+                "SELECT episode_id FROM curation_items WHERE id=?", (items[101],)
+            ).fetchone()[0]
+        )
+        body = str(
+            connection.execute("SELECT body FROM post_observations WHERE id=2").fetchone()[0]
+        )
+        target_body = str(
+            connection.execute("SELECT body FROM post_observations WHERE id=1").fetchone()[0]
+        )
+    operations = (
+        {
+            "type": "relation_add",
+            "source_item_id": items[103],
+            "target_item_id": items[101],
+            "relation_type": "correction",
+            "status": "pending",
+            "reason": "fictional correction evidence",
+            "evidence_observation_ids": [3, 1, 3, 1],
+        },
+        {
+            "type": "author_override",
+            "classification_post_id": 202,
+            "actor_status": "target_author",
+            "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+            "evidence_observation_ids": [2, 1, 2],
+            "reason": "fictional author evidence",
+        },
+        {
+            "type": "relation_add",
+            "source_item_id": items[102],
+            "target_item_id": items[101],
+            "relation_type": "duplicate",
+            "status": "pending",
+            "reason": "fictional relation without evidence",
+            "evidence_observation_ids": [],
+        },
+    )
+    first = service.apply(
+        curation_run_id=created.id,
+        expected_revision=0,
+        actor_label="fictional-agent",
+        operations=operations,
+    )
+    replay = service.apply(
+        curation_run_id=created.id,
+        expected_revision=0,
+        actor_label="fictional-agent",
+        operations=operations,
+    )
+    assert first.revision == 1 and not first.reused
+    assert replay.revision == 1 and replay.reused
+    with connect_database(workspace.db_path) as connection:
+        relation_evidence = json.loads(
+            connection.execute(
+                "SELECT evidence_json FROM curation_relations WHERE curation_run_id=?",
+                (created.id,),
+            ).fetchone()[0]
+        )
+        override_evidence = json.loads(
+            connection.execute(
+                "SELECT evidence_observation_ids_json FROM curation_author_overrides "
+                "WHERE curation_run_id=?",
+                (created.id,),
+            ).fetchone()[0]
+        )
+        revision_operations = json.loads(
+            connection.execute(
+                "SELECT operations_json FROM curation_revisions WHERE curation_run_id=?",
+                (created.id,),
+            ).fetchone()[0]
+        )
+        empty_evidence = json.loads(
+            connection.execute(
+                "SELECT evidence_json FROM curation_relations "
+                "WHERE curation_run_id=? ORDER BY id DESC LIMIT 1",
+                (created.id,),
+            ).fetchone()[0]
+        )
+    assert relation_evidence == {"observation_ids": [3, 1]}
+    assert override_evidence == [2, 1]
+    assert revision_operations[0]["evidence_observation_ids"] == [3, 1, 3, 1]
+    assert revision_operations[1]["evidence_observation_ids"] == [2, 1, 2]
+    assert empty_evidence == {"observation_ids": []}
+    with pytest.raises(
+        InputValidationError, match=r"operation index 0.*type=author_override.*positive"
+    ):
+        service.apply(
+            curation_run_id=created.id,
+            expected_revision=1,
+            actor_label="fictional-agent",
+            operations=(
+                {
+                    "type": "author_override",
+                    "classification_post_id": 202,
+                    "actor_status": "target_author",
+                    "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+                    "evidence_observation_ids": [0],
+                    "reason": "fictional invalid evidence",
+                },
+            ),
+        )
+    with pytest.raises(
+        InputValidationError,
+        match=(
+            r"operation index 0.*type=author_override.*"
+            r"evidence_observation_ids must not be empty"
+        ),
+    ):
+        service.apply(
+            curation_run_id=created.id,
+            expected_revision=1,
+            actor_label="fictional-agent",
+            operations=(
+                {
+                    "type": "author_override",
+                    "classification_post_id": 202,
+                    "actor_status": "target_author",
+                    "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+                    "evidence_observation_ids": [],
+                    "reason": "fictional empty author evidence",
+                },
+            ),
+        )
+    with pytest.raises(
+        InputValidationError,
+        match=r"operation index 0.*type=author_override.*original thread parses",
+    ):
+        service.apply(
+            curation_run_id=created.id,
+            expected_revision=1,
+            actor_label="fictional-agent",
+            operations=(
+                {
+                    "type": "author_override",
+                    "classification_post_id": 202,
+                    "actor_status": "target_author",
+                    "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+                    "evidence_observation_ids": [99],
+                    "reason": "fictional out-of-run evidence",
+                },
+            ),
+        )
+    pending_correction_id = next(
+        review.id
+        for review in service.reviews(created.id, relation_type="correction").items
+        if review.status == "pending"
+    )
+    with pytest.raises(
+        InputValidationError,
+        match=(
+            r"operation index 0.*type=relation_update.*"
+            r"evidence_observation_ids must not be empty"
+        ),
+    ):
+        service.apply(
+            curation_run_id=created.id,
+            expected_revision=1,
+            actor_label="fictional-agent",
+            operations=(
+                {
+                    "type": "relation_update",
+                    "relation_id": pending_correction_id,
+                    "target_body_sha256": hashlib.sha256(target_body.encode("utf-8")).hexdigest(),
+                    "target_start_cp": 0,
+                    "target_end_cp": 1,
+                    "replacement_kind": "literal",
+                    "replacement_text": "fictional correction",
+                    "reason": "fictional missing update evidence",
+                    "evidence_observation_ids": [],
+                },
+            ),
+        )
+    with pytest.raises(
+        InputValidationError,
+        match=r"operation index 0.*type=relation_add.*at most 50 IDs",
+    ):
+        service.apply(
+            curation_run_id=created.id,
+            expected_revision=1,
+            actor_label="fictional-agent",
+            operations=(
+                {
+                    "type": "relation_add",
+                    "source_item_id": items[103],
+                    "target_item_id": items[101],
+                    "relation_type": "correction",
+                    "status": "pending",
+                    "reason": "fictional over-limit evidence",
+                    "evidence_observation_ids": [1] * 51,
+                },
+            ),
+        )
+    with pytest.raises(
+        InputValidationError, match=r"operation index 0.*type=items_reorder.*duplicate"
+    ):
+        service.apply(
+            curation_run_id=created.id,
+            expected_revision=1,
+            actor_label="fictional-agent",
+            operations=(
+                {
+                    "type": "items_reorder",
+                    "episode_id": episode_id,
+                    "section": "main",
+                    "item_ids": [items[101], items[101]],
+                },
+            ),
+        )
+    assert service.get(created.id).current_revision == 1
+
+
+def test_literal_correction_keeps_nonempty_contract_for_whitespace_only_text(
+    tmp_path: Path,
+) -> None:
+    workspace = _fixture(tmp_path / "blank-literal")
+    service = CurationService(workspace)
+    created = service.create(
+        classification_run_id=1, semantic_result_ids=(1, 2), article_order=_order()
+    )
+    with connect_database(workspace.db_path) as connection:
+        items = {
+            int(row["listed_post_id"]): int(row["id"])
+            for row in connection.execute(
+                "SELECT id, listed_post_id FROM curation_items "
+                "WHERE curation_run_id=? AND listed_post_id IS NOT NULL",
+                (created.id,),
+            )
+        }
+        body = str(
+            connection.execute("SELECT body FROM post_observations WHERE id=1").fetchone()[0]
+        )
+    with pytest.raises(
+        InputValidationError,
+        match=r"operation index 0.*type=relation_add.*replacement_text must be non-empty",
+    ):
+        service.apply(
+            curation_run_id=created.id,
+            expected_revision=0,
+            actor_label="fictional-agent",
+            operations=(
+                {
+                    "type": "relation_add",
+                    "source_item_id": items[103],
+                    "target_item_id": items[101],
+                    "relation_type": "correction",
+                    "status": "applied",
+                    "reason": "fictional blank replacement",
+                    "evidence_observation_ids": [1],
+                    "target_body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+                    "target_start_cp": 0,
+                    "target_end_cp": 1,
+                    "replacement_kind": "literal",
+                    "replacement_text": " \t\n\u3000",
+                },
+            ),
+        )
+    assert service.get(created.id).current_revision == 0
+
+
+def test_apply_prevalidation_reports_operation_index_and_safe_type(tmp_path: Path) -> None:
+    service = CurationService(_fixture(tmp_path / "prevalidation-index"))
+    created = service.create(
+        classification_run_id=1, semantic_result_ids=(1, 2), article_order=_order()
+    )
+    with pytest.raises(
+        InputValidationError,
+        match=r"operation index 1.*type=unsupported.*unsupported operation type",
+    ):
+        service.apply(
+            curation_run_id=created.id,
+            expected_revision=0,
+            actor_label="fictional-agent",
+            operations=(
+                {"type": "relation_status", "relation_id": 1, "status": "pending"},
+                {"type": "unsupported", "payload": "fictional private value"},
+            ),
+        )
+    assert service.get(created.id).current_revision == 0
+
+
+def test_apply_later_operation_failure_rolls_back_earlier_edits(tmp_path: Path) -> None:
+    workspace = _fixture(tmp_path / "operation-rollback")
+    service = CurationService(workspace)
+    created = service.create(
+        classification_run_id=1, semantic_result_ids=(1, 2), article_order=_order()
+    )
+    item = next(
+        item
+        for item in service.repository.list_items(created.id, limit=20, offset=0).items
+        if item.listed_post_id == 101
+    )
+    item_id = item.id
+    with pytest.raises(
+        InputValidationError,
+        match=r"operation index 1.*type=items_update.*acceptance",
+    ):
+        service.apply(
+            curation_run_id=created.id,
+            expected_revision=0,
+            actor_label="fictional-agent",
+            operations=(
+                {
+                    "type": "items_update",
+                    "item_ids": [item_id],
+                    "acceptance": "excluded",
+                    "reason": "fictional first edit",
+                },
+                {
+                    "type": "items_update",
+                    "item_ids": [item_id],
+                    "acceptance": "invalid",
+                    "reason": "fictional invalid second edit",
+                },
+            ),
+        )
+    current = next(
+        item
+        for item in service.repository.list_items(created.id, limit=20, offset=0).items
+        if item.id == item_id
+    )
+    assert current.acceptance == "pending"
+    assert service.get(created.id).current_revision == 0

@@ -63,6 +63,9 @@ from aaarchive.curation.validation import (
     require_included_post_references as _require_included_post_references,
 )
 from aaarchive.curation.validation import (
+    required_preserved_text as _required_preserved_text,
+)
+from aaarchive.curation.validation import (
     required_text as _required_text,
 )
 from aaarchive.curation.validation import (
@@ -72,7 +75,7 @@ from aaarchive.curation.validation import (
     sha256_text as _sha256_text,
 )
 from aaarchive.database import connect_database, ensure_supported_schema
-from aaarchive.errors import InputValidationError, WorkspaceError
+from aaarchive.errors import CurationOperationError, InputValidationError, WorkspaceError
 from aaarchive.workspace import Workspace, timestamp
 
 
@@ -109,7 +112,14 @@ class CurationEditor:
             revision = current_revision + 1
             summary: dict[str, object] = {"operation_types": {}, "changed_item_count": 0}
             for index, operation in enumerate(operations):
-                changed = self._apply_one(connection, run, revision, index, operation, actor_label)
+                try:
+                    changed = self._apply_one(
+                        connection, run, revision, index, operation, actor_label
+                    )
+                except InputValidationError as error:
+                    raise CurationOperationError(
+                        index, str(operation["type"]), str(error)
+                    ) from error
                 kinds = cast(dict[str, int], summary["operation_types"])
                 op_type = str(operation["type"])
                 kinds[op_type] = kinds.get(op_type, 0) + 1
@@ -1046,7 +1056,7 @@ class CurationEditor:
                 operation.get("replacement_kind"), {"source_body", "literal"}, "replacement_kind"
             )
             if replacement_kind == "literal":
-                replacement_text = _required_text(
+                replacement_text = _required_preserved_text(
                     operation.get("replacement_text"), "replacement_text", MAX_BODY_CHARS
                 )
             elif source["post_observation_id"] is None:

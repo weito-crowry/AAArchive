@@ -37,7 +37,13 @@ I4-Aのclassification postのactorと、curation上の有効actor overrideを別
 
 ## Editsとprojection
 
-`curation_apply`は`expected_revision`、actor label、最大200操作を受ける。各batchを全件検証してからtransactionで保存する。最大10,000個のitem IDをひとつのbulk操作へ渡せる。主な操作はepisode create/update/reorder、item move/add-unlisted/reorder/role/section/acceptance、記事内candidate一括採否、Unicode span設定、関係追加・更新・状態変更、scoped author overrideである。除外は行の削除ではなく`excluded`で表現する。記事candidateのbulk採用は記事単位で選べ、個々の掲載8千件を必須にしない。bulk操作の対象はseed eligibilityが`candidate`で、現在の`acceptance=pending`かつ`role=candidate`の掲載行に限る。既に個別判断された行は`items_update`で明示変更する。対象0件は明確なvalidation診断を返す。
+`curation_apply`のoperation固有の入力エラーは0始まりのoperation index、1始まりの操作番号、既知のtype、具体的な検証理由を含む。batch全体（空operation列、上限超過、revision競合等）のエラーにはoperation indexを付けない。MCPは予測可能な`InputValidationError`をtool error本文で返し、予期しない内部例外はSDKの汎用エラー処理に任せる。先行operationの書込みを含めtransaction rollbackとrevision不変を保つ。
+
+`evidence_observation_ids`は最大50件の正の整数配列で、同じclassification runの原作thread parseに属するobservationだけを受け付ける。重複は最初に現れた順で除去して保存する。`relation_add`は空配列を許容し、`relation_update`と`author_override`は1件以上を要求する。その他のID配列は重複を拒否する。
+
+literal correctionの`replacement_text`は最大12,000文字で、先頭・末尾の空白、全角空白、tab、改行を入力どおり保存してprojectionへ反映する。空文字と空白だけの文字列は引き続き拒否し、`reason`などの通常テキストは既存のtrim動作を使う。request fingerprintとrevision operation履歴は送信されたoperationを基にし、evidence IDの重複も履歴に残る。同じ要求を再送すると既存revisionを再利用する。
+
+`curation_apply`は`expected_revision`、actor label、最大200操作を受ける。operationの形を事前確認し、revision競合確認後のDB依存validationと各operation適用は同一transaction内で行う。全operation成功時にrevisionと操作を一括commitし、途中失敗は先行operationを含めrollbackする。最大10,000個のitem IDをひとつのbulk操作へ渡せる。主な操作はepisode create/update/reorder、item move/add-unlisted/reorder/role/section/acceptance、記事内candidate一括採否、Unicode span設定、関係追加・更新・状態変更、scoped author overrideである。除外は行の削除ではなく`excluded`で表現する。記事candidateのbulk採用は記事単位で選べ、個々の掲載8千件を必須にしない。bulk操作の対象はseed eligibilityが`candidate`で、現在の`acceptance=pending`かつ`role=candidate`の掲載行に限る。既に個別判断された行は`items_update`で明示変更する。対象0件は明確なvalidation診断を返す。
 
 編集operationは未知keyを拒否し、以下のfield契約を使う。各操作の`reason`/`evidence`は意味上必要な場合に必須とし、IDsは当該curation内で再検証する。
 

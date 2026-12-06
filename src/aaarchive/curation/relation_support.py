@@ -3,11 +3,12 @@
 import sqlite3
 from typing import cast
 
+from aaarchive.curation.limits import MAX_RELATION_EVIDENCE
 from aaarchive.curation.validation import (
     json_ints,
     optional_int,
     optional_string,
-    positive_ids,
+    positive_id,
     sha256_text,
 )
 from aaarchive.errors import InputValidationError
@@ -86,11 +87,16 @@ def verify_relation_evidence(
     *,
     nonempty: bool = False,
 ) -> tuple[int, ...]:
-    ids = () if value is None else positive_ids(value, "evidence_observation_ids", allow_empty=True)
+    if value is None:
+        ids: tuple[int, ...] = ()
+    else:
+        if not isinstance(value, (list, tuple)) or len(value) > MAX_RELATION_EVIDENCE:
+            raise InputValidationError(
+                f"evidence_observation_ids must be an array of at most {MAX_RELATION_EVIDENCE} IDs"
+            )
+        ids = tuple(dict.fromkeys(positive_id(item, "evidence_observation_ids") for item in value))
     if nonempty and not ids:
         raise InputValidationError("evidence_observation_ids must not be empty")
-    if len(ids) > 50:
-        raise InputValidationError("evidence_observation_ids accepts at most 50 IDs")
     run = connection.execute(
         """SELECT original_thread_parse_ids_json FROM classification_runs cr
            JOIN curation_runs c ON c.classification_run_id=cr.id WHERE c.id=?""",

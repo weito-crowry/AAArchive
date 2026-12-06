@@ -7,6 +7,7 @@ from typing import Any, Literal, cast
 
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from aaarchive import __version__
 from aaarchive.acquisition import AcquisitionService
@@ -1093,12 +1094,15 @@ class MCPToolset:
             actor_label: str,
             operations: list[dict[str, object]],
         ) -> str:
-            result = CurationService(self.registry.get(project_id).workspace).apply(
-                curation_run_id=curation_run_id,
-                expected_revision=expected_revision,
-                actor_label=actor_label,
-                operations=operations,
-            )
+            try:
+                result = CurationService(self.registry.get(project_id).workspace).apply(
+                    curation_run_id=curation_run_id,
+                    expected_revision=expected_revision,
+                    actor_label=actor_label,
+                    operations=operations,
+                )
+            except InputValidationError as error:
+                raise ToolError(str(error)) from None
             return _render(asdict(result))
 
         @register_tool(
