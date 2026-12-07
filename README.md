@@ -297,6 +297,18 @@ I6-A exportは全active episodeに1つのmanifestとepisode順の`episode-NNNN.j
 
 実保存HTML、AA本文、SQLite workspaceはGitに含めず、回帰テストは架空fixtureを使う。隔離workspaceでの解析は記事95件とカテゴリ120件が`succeeded`、diagnostics 0。元workspaceのparse ID 1は`unsupported`のままであり、実作品workspaceへのparse書込みや原本再取得は行っていない。対応URLの判定はこの実証で確認したWordPress query形式に限る。記事・カテゴリの取得結果は原本時点の観測であり、Web上の現在状態や個別原作threadの探索結果ではない。
 
+## やるやらブログ（yaruyarablog.blog.fc2.com）I2 adapter
+
+`fc2_yaruyarablog` revision 1は、対象ホストの`/blog-entry-<記事番号>.html`だけを`aggregator_article`として認識する。記事タイトルに対応する`.entry`内の`.entry_text .aa`を対象に、`番号 名前：... 投稿日：...`行を投稿headerとして切り分ける。元レス番号、名前、trip、日時表記、ID、AA本文を保持し、レス番号の欠番は補完しない。スポンサーentry・コメント・sidebarは投稿やリンク候補に含めない。
+
+`.page_navi`と`.relate_dl`からタイトルが同作品と一致する記事リンクを抽出し、`まとめ`は`related_index_candidate`、話数記事は`related_episode_candidate`として保存する。記事footerの`blog-category-<番号>.html`は`category_index_candidate`として保持する。カテゴリページ自体の解析はこの対応範囲に含めず、対象の保存ページに目次一覧はなかった。原作スレURLは、投稿本文外の同記事内リンクから既存したらばidentityとして認識できた場合だけ候補にする。
+
+### 保存原本による確認
+
+保存済みfetch 1（HTTP 200、UTF-8、315,993 bytes、SHA-256 `5dcd41189fd21bc574cce75f599d0d8fc37e22daee288dc73ab76e06ba423c63`）をDB・artifactとも読み取り専用で直接解析した。記事タイトルは「やる夫は流れついたようです 第1話」。`aggregator_article`として119件を抽出し、元レス番号1〜128のうち`5, 11, 48, 56, 57, 58, 64, 115, 121`は欠番のまま保持した。名前`michi`、trip、日時、IDとAAの改行・全角空白を観測し、本文欠落は0件だった。投稿本文の原案に関する説明はあるが原作スレURLはなく、`original_thread_url`はnull。
+
+同作品リンクは別URLで9話記事と1つの「まとめ」記事があり、現在記事の前後ナビゲーションに重複する話記事リンクも候補観測として残す。カテゴリリンクを1件抽出したが、そのリンク先は未取得で目次としての内容・網羅性は未確認。記事公開日時も保存HTMLからは確認できなかった。既存parse ID 1の`unsupported`結果は更新せず、実作品HTML・AA本文・DBはGitに含めない。回帰fixtureは実HTMLのDOM形状を縮約・合成している。
+
 ## やる夫FOX過去ログ（yarufox.sakura.ne.jp）I2 adapter
 
 `yarufox` adapter revision 1は、確認した`https://yarufox.sakura.ne.jp/FOX/kako/{4桁}/{5桁}/{10桁}.html`形式の過去ログthreadを解析する。2つのディレクトリ値がthread IDの先頭4桁・5桁と一致するURLだけを認識し、identityを`provider=yarufox`、`board_key=FOX`、`thread_key=<10桁ID>`として保存する。query/fragmentはidentityから除き、canonical URLはHTTPSの保存パスとする。

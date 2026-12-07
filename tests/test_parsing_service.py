@@ -45,9 +45,17 @@ def test_default_registry_keeps_index_and_article_hosts_separate() -> None:
 
     adapters = {adapter.adapter_id: adapter for adapter in registry.list_adapters()}
 
-    assert set(adapters) == {"shitaraba", "r401", "fc2_yarucha", "yaruobook", "yarufox"}
+    assert set(adapters) == {
+        "shitaraba",
+        "r401",
+        "fc2_yarucha",
+        "fc2_yaruyarablog",
+        "yaruobook",
+        "yarufox",
+    }
     assert adapters["r401"].page_kinds == ("aggregator_index",)
     assert adapters["fc2_yarucha"].page_kinds == ("aggregator_article",)
+    assert adapters["fc2_yaruyarablog"].page_kinds == ("aggregator_article",)
     assert adapters["yaruobook"].page_kinds == ("aggregator_index", "aggregator_article")
     assert adapters["yarufox"].page_kinds == ("thread",)
     assert isinstance(registry.by_id("fc2_yarucha"), FC2ArticleAdapter)
@@ -191,3 +199,20 @@ def test_yaruobook_parse_flows_through_default_registry_and_repository(tmp_path:
     assert [post.original_number for post in page.posts] == [711, 713]
     assert page.posts[0].body == " 　AA\u00a0line\n　次の行\t末尾 "
     assert any(link.purpose == "category_index_candidate" for link in page.source_links)
+
+
+def test_yaruyarablog_parse_flows_through_default_registry_and_repository(tmp_path: Path) -> None:
+    article_url = "http://yaruyarablog.blog.fc2.com/blog-entry-1.html"
+    html = (Path(__file__).parent / "fixtures" / "fc2_yaruyarablog_article.html").read_bytes()
+    workspace, fetch = _workspace_with_fetch(tmp_path, article_url, html)
+
+    result = ParseService(workspace).parse_fetch(fetch.id)
+    page = ParseRepository(workspace).get_page(result.record.id, include_body=True)
+
+    assert result.record.adapter_id == "fc2_yaruyarablog"
+    assert result.record.page_kind == "aggregator_article"
+    assert result.record.status == "succeeded"
+    assert result.record.record_count == 2
+    assert page is not None and page.article is not None
+    assert page.article.title == "やる夫は流れついたようです 第1話"
+    assert [post.original_number for post in page.posts] == [1, 7]

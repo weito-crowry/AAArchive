@@ -88,6 +88,7 @@ def test_adapters_list_and_project_migrate_emit_json(
         "shitaraba",
         "r401",
         "fc2_yarucha",
+        "fc2_yaruyarablog",
         "yaruobook",
         "yarufox",
     }
