@@ -1,6 +1,6 @@
 # データモデル・入出力仕様
 
-状態: DRAFT / 論理モデル初版。I4-A schema v4、I4-B schema v5、I5-A schema v6の物理実装は追加済み。この文書は他の未実装領域も含み、全体の承認状態を表さない。
+状態: DRAFT / 論理モデル初版。I4-A schema v4、I4-B schema v5、I5-A schema v6、TaskHub #321 schema v7の物理実装は追加済み。この文書は他の未実装領域も含み、全体の承認状態を表さない。
 
 ## 1. 正本と派生情報
 
@@ -83,6 +83,12 @@ v6は既存v5を保持し、`curation_runs`、明示result集合、`curation_epi
 curation fingerprintはproject/run fingerprint、選択semantic result fingerprint集合、記事parse fingerprint・明示順・順序根拠、規則版を識別する。同じ入力は既存curationを再利用し、revisionを巻き戻さない。各記事を1暫定episodeとし、各掲載行をstable post/選択観測/listed ID/ordinal/照合候補へ逆参照する。原作本文は格納せずdigestとparse/ordinal参照のみを持つ。未掲載target-authorは別のunassigned itemとして保存し、所属episodeと採否は未知/pendingとする。
 
 section（main/supplement/none）、role、acceptance（included/excluded/pending）は別軸である。補足sectionはprojection時に本文の後へ配置する。複合レスの採用範囲は保存本文のUnicode code point半開区間としてdigestに束縛する。訂正はsource/target、evidence、status、target digest/spanとsource-body参照または明示literalを保持し、原作観測を更新しない。作者overrideは特定postと選択観測・body digest・同run evidenceに限定し、I4-A値と併存する。入力が変化したoverride/relation/body参照はprojectionでstaleとして示す。編集はbase revision/fingerprint付きでatomicに保存し、同一再送を再利用、古いbase revisionを拒否する。操作上限・状態・APIは[I5-A設計](i5-curation-design.md)。
+
+### TaskHub #321 schema v7の入力上限と正式cap alias
+
+I4-Aの`article_parse_ids`/`selected_match_run_ids`とI5-Aの`article_order`は共通で最大1,000件。原作thread parseは引き続き最大50件、ページング・60 KiB応答上限も維持する。分類repositoryはSQLiteの旧来999 bind parameter上限を下回る900件単位でID照会を分割する。
+
+`author_identity_cap_aliases`はidentityに不変の正式cap aliasを追加する。aliasにはprovider=`shitaraba`、完全一致board_key、完全一致cap名（`★`終端）、根拠を保存する。作者判定は全観測のtripが欠損している場合だけ、name/provider/board_keyを完全一致で照合する。tripがあれば従来trip alias判定が優先され、通常コテ、別板同名、異なるtripはcap aliasでは対象作者にならない。v6からv7への加算migrationは既存分類・semantic・curation snapshotを更新しない。
 
 ## 4. 識別・順序
 

@@ -20,9 +20,10 @@ from aaarchive.curation.models import (
 )
 from aaarchive.curation.repository import CURATION_RULES_VERSION, CurationRepository
 from aaarchive.errors import CurationOperationError, InputValidationError
+from aaarchive.limits import MAX_SNAPSHOT_ARTICLE_INPUTS
 from aaarchive.workspace import Workspace
 
-MAX_ARTICLE_ORDER = 200
+MAX_ARTICLE_ORDER = MAX_SNAPSHOT_ARTICLE_INPUTS
 MAX_SEMANTIC_RESULT_IDS = 10_000
 MAX_PAGE_SIZE = 100
 _ORDER_STATES = frozenset({"confirmed", "provisional", "unknown"})

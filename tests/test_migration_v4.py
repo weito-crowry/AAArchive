@@ -51,7 +51,8 @@ def _legacy_v3_workspace(root: Path) -> Path:
     artifact = RawStore(root).store(_RAW)
     with connect_database(workspace.db_path) as connection:
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        if version == 6:
+        if version == 7:
+            connection.execute("DROP TABLE author_identity_cap_aliases")
             for table in _V6_TABLES:
                 connection.execute(f"DROP TABLE IF EXISTS {table}")
             for table in (*_V5_TABLES, *_V4_TABLES):
@@ -194,7 +195,7 @@ def test_v3_migration_preserves_i1_i2_i3_and_raw_hash(tmp_path: Path) -> None:
 
     workspace = Workspace.open(root)
     with connect_database(workspace.db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         assert _legacy_snapshot(connection) == before
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         table_names = {
@@ -239,7 +240,7 @@ def test_failed_v3_to_v4_migration_rolls_back_ddl_and_data(
 def test_new_workspace_uses_schema_v6(tmp_path: Path) -> None:
     workspace = Workspace.init(tmp_path / "new", "架空の新規fixture")
     with connect_database(workspace.db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         assert (
             connection.execute(
                 """SELECT COUNT(*) FROM sqlite_master

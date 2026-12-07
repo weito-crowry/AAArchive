@@ -33,7 +33,8 @@ def _v4_workspace(root: Path) -> Path:
     now = "2026-12-04T00:00:00+00:00"
     with connect_database(workspace.db_path) as connection:
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        if version == 6:
+        if version == 7:
+            connection.execute("DROP TABLE author_identity_cap_aliases")
             for table in _V6_TABLES:
                 connection.execute(f"DROP TABLE {table}")
             for table in _V5_TABLES:
@@ -102,7 +103,8 @@ def _legacy_rows(connection: sqlite3.Connection) -> dict[str, list[tuple[object,
         str(row[0])
         for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
-            "AND name NOT LIKE 'semantic_%' AND name NOT LIKE 'curation_%' ORDER BY name"
+            "AND name NOT LIKE 'semantic_%' AND name NOT LIKE 'curation_%' "
+            "AND name != 'author_identity_cap_aliases' ORDER BY name"
         )
     ]
     return {
@@ -121,7 +123,7 @@ def test_v4_to_v6_migration_preserves_i1_to_i4a_and_raw_hash(tmp_path: Path) -> 
     assert migrate_workspace(root) is True
 
     with connect_database(db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         assert _legacy_rows(connection) == before
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         tables = {
@@ -160,11 +162,11 @@ def test_failed_v4_to_v6_migration_rolls_back_ddl_and_data(
         assert not set(_V5_TABLES) & tables
 
 
-def test_new_workspace_uses_schema_v6(tmp_path: Path) -> None:
-    workspace = Workspace.init(tmp_path / "new", "架空schema v6")
-    assert SCHEMA_VERSION == 6
+def test_new_workspace_uses_schema_v7(tmp_path: Path) -> None:
+    workspace = Workspace.init(tmp_path / "new", "架空schema v7")
+    assert SCHEMA_VERSION == 7
     with connect_database(workspace.db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         tables = {
             str(row[0])
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")

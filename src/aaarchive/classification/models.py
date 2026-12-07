@@ -21,6 +21,14 @@ ClassificationOrigin = Literal["deterministic", "model", "human", "default"]
 
 
 @dataclass(frozen=True)
+class AuthorCapAlias:
+    provider: str
+    board_key: str
+    exact_name: str
+    evidence: str
+
+
+@dataclass(frozen=True)
 class AuthorIdentity:
     id: int
     project_id: str
@@ -31,6 +39,7 @@ class AuthorIdentity:
     config_fingerprint: str
     created_at: str
     reused: bool = False
+    cap_aliases: tuple[AuthorCapAlias, ...] = ()
 
 
 @dataclass(frozen=True)

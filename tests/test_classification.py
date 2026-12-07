@@ -1,10 +1,15 @@
 import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from aaarchive.classification import repository as classification_repository
+from aaarchive.classification.models import AuthorCapAlias
 from aaarchive.classification.rules import build_classification_plan
 from aaarchive.classification.service import ClassificationService
 from aaarchive.database import connect_database
@@ -788,3 +793,259 @@ def test_invalid_match_observation_mapping_is_held_with_candidate_reference(
         ).fetchone()[0]
     assert tuple(item) == ("held", "evidence_reference_invalid", None)
     assert reference_count == 2
+
+
+def test_classification_accepts_one_thousand_article_and_match_ids(tmp_path: Path) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "large classification limits")
+    service = ClassificationService(workspace)
+    identity = service.create_author_identity(
+        label="fixture author",
+        trip_aliases=("fixture-trip",),
+        configured_by="user",
+        evidence="fixture identity evidence",
+    )
+    article_ids = tuple(range(1, 1_001))
+
+    with pytest.raises(InputValidationError, match="parse record 1 was not found"):
+        service.create_run(
+            author_identity_id=identity.id,
+            thread_parse_ids=(1,),
+            article_parse_ids=article_ids,
+            selected_match_run_ids=article_ids,
+        )
+
+
+def test_classification_loads_one_thousand_persisted_articles_under_sqlite_999_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "workspace"
+    workspace = Workspace.init(root, "large persisted classification limits")
+    artifact = RawStore(root).store(_RAW)
+    with connect_database(workspace.db_path) as connection:
+        connection.execute(
+            "INSERT INTO raw_artifacts VALUES (?, ?, ?, ?)",
+            (artifact.sha256, artifact.size_bytes, artifact.relative_path, artifact.created_at),
+        )
+        fetch_rows = []
+        parse_rows = []
+        match_rows = []
+        for parse_id in range(1, 1_002):
+            page_kind = "thread" if parse_id == 1 else "aggregator_article"
+            url = f"https://fictional.test/large/{parse_id}"
+            fetch_rows.append(
+                (
+                    parse_id,
+                    workspace.project.id,
+                    url,
+                    _CREATED_AT,
+                    artifact.sha256,
+                )
+            )
+            parse_rows.append(
+                (
+                    parse_id,
+                    parse_id,
+                    artifact.sha256,
+                    url,
+                    url,
+                    page_kind,
+                    f"large-fingerprint-{parse_id}",
+                    "succeeded",
+                    _CREATED_AT,
+                )
+            )
+            if parse_id > 1:
+                match_rows.append(
+                    (
+                        parse_id - 1,
+                        workspace.project.id,
+                        parse_id,
+                        "large-match-fixture",
+                        _CREATED_AT,
+                    )
+                )
+        connection.executemany(
+            """INSERT INTO fetch_records (
+                id, project_id, source_kind, requested_url, started_at, finished_at,
+                http_status, content_type, charset_hint, artifact_sha256, status
+            ) VALUES (?, ?, 'http', ?, ?, ?, 200, 'text/html', 'utf-8', ?, 'succeeded')""",
+            ((row[0], row[1], row[2], _CREATED_AT, _CREATED_AT, row[4]) for row in fetch_rows),
+        )
+        connection.executemany(
+            """INSERT INTO parse_records (
+                id, fetch_id, artifact_sha256, requested_url, final_url, adapter_id,
+                adapter_revision, page_kind, title, encoding, encoding_source,
+                input_fingerprint, status, record_count, created_at
+            ) VALUES (?, ?, ?, ?, ?, 'fixture', '1', ?, '架空fixture', 'utf-8',
+                      'http_charset', ?, ?, 0, ?)""",
+            (
+                (row[0], row[1], row[2], row[3], row[4], row[5], row[8], row[7], row[6])
+                for row in parse_rows
+            ),
+        )
+        connection.executemany(
+            """INSERT INTO match_runs (
+                id, project_id, article_parse_id, candidate_parse_ids_json, rules_revision,
+                input_fingerprint, status, summary_json, created_at
+            ) VALUES (?, ?, ?, '[1]', 'fixture', ?, 'succeeded', '{}', ?)""",
+            ((row[0], row[1], row[2], f"large-match-{row[0]}", row[4]) for row in match_rows),
+        )
+        connection.commit()
+
+    service = ClassificationService(workspace)
+    identity = service.create_author_identity(
+        label="fixture author",
+        trip_aliases=("fixture-trip",),
+        configured_by="user",
+        evidence="fixture identity evidence",
+    )
+    original_connect = getattr(classification_repository, "connect_database")
+
+    @contextmanager
+    def connect_with_legacy_sqlite_limit(path: Path) -> Iterator[sqlite3.Connection]:
+        with original_connect(path) as connection:
+            connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+            yield connection
+
+    monkeypatch.setattr(
+        classification_repository, "connect_database", connect_with_legacy_sqlite_limit
+    )
+    article_ids = tuple(range(2, 1_002))
+    run_ids = tuple(range(1, 1_001))
+
+    run = service.create_run(
+        author_identity_id=identity.id,
+        thread_parse_ids=(1,),
+        article_parse_ids=article_ids,
+        selected_match_run_ids=run_ids,
+        article_coverage="partial",
+    )
+
+    assert run.article_coverage == "partial"
+    assert len(run.article_matches) == 1_000
+
+
+def test_shitaraba_cap_alias_requires_exact_name_tripless_provider_and_board_scope(
+    tmp_path: Path,
+) -> None:
+    scenario = _scenario(tmp_path / "workspace")
+    service = ClassificationService(scenario.workspace)
+    with connect_database(scenario.workspace.db_path) as connection:
+        connection.execute(
+            "UPDATE boards SET provider = 'shitaraba', board_key = 'otaku/12368' WHERE id = 2"
+        )
+        connection.execute(
+            "UPDATE boards SET provider = 'shitaraba', board_key = 'otaku/12973' WHERE id = 1"
+        )
+        connection.execute(
+            "UPDATE post_observations SET name_raw = 'michi★', trip = NULL WHERE id = 4"
+        )
+        connection.execute(
+            "UPDATE post_observations SET name_raw = 'michi★', trip = NULL WHERE id = 3"
+        )
+        connection.execute(
+            "UPDATE post_observations SET name_raw = 'michi★', trip = 'trip-stranger' WHERE id = 5"
+        )
+        connection.execute(
+            "UPDATE post_observations SET name_raw = 'michi☆', trip = NULL WHERE id = 6"
+        )
+        connection.commit()
+
+    cap_alias = AuthorCapAlias(
+        provider="shitaraba",
+        board_key="otaku/12973",
+        exact_name="michi★",
+        evidence="exact tripless cap observation in the revised thread board scope",
+    )
+    identity = service.create_author_identity(
+        label="Fictional target author",
+        trip_aliases=("trip-author", "trip-author-old"),
+        cap_aliases=(cap_alias,),
+        configured_by="user",
+        evidence="explicit trip and formal-cap identity configuration",
+    )
+    run = _create_run(service, scenario, identity.id, coverage="partial")
+    posts = service.list_posts(run.id, limit=50).items
+    actor_by_post = {post.post_id: post.actor_status for post in posts}
+
+    assert actor_by_post[1] == "target_author"
+    assert actor_by_post[2] == "unknown"
+    assert actor_by_post[3] == "target_author"
+    assert actor_by_post[4] == "other_author"
+    assert actor_by_post[5] == "unknown"
+    assert run.article_coverage == "partial"
+
+
+@pytest.mark.parametrize(
+    ("cap_alias", "message"),
+    [
+        (
+            AuthorCapAlias(
+                provider="2ch",
+                board_key="otaku/12973",
+                exact_name="michi★",
+                evidence="explicit test evidence",
+            ),
+            "provider",
+        ),
+        (
+            AuthorCapAlias(
+                provider="shitaraba",
+                board_key="otaku/12973",
+                exact_name="michi",
+                evidence="explicit test evidence",
+            ),
+            "formal cap",
+        ),
+        (
+            AuthorCapAlias(
+                provider="shitaraba",
+                board_key=" ",
+                exact_name="michi★",
+                evidence="explicit test evidence",
+            ),
+            "board scope",
+        ),
+        (
+            AuthorCapAlias(
+                provider="shitaraba",
+                board_key="otaku/12973",
+                exact_name="michi★",
+                evidence=" ",
+            ),
+            "evidence",
+        ),
+    ],
+)
+def test_cap_alias_rejects_missing_explicit_scope_or_cap_evidence(
+    tmp_path: Path, cap_alias: AuthorCapAlias, message: str
+) -> None:
+    service = ClassificationService(Workspace.init(tmp_path / "workspace", "cap alias boundary"))
+    with pytest.raises(InputValidationError, match=message):
+        service.create_author_identity(
+            label="Fictional target author",
+            trip_aliases=("trip-author",),
+            cap_aliases=(cap_alias,),
+            configured_by="user",
+            evidence="explicit test evidence",
+        )
+
+
+def test_classification_rejects_more_than_one_thousand_article_ids(tmp_path: Path) -> None:
+    workspace = Workspace.init(tmp_path / "workspace", "classification limit boundary")
+    service = ClassificationService(workspace)
+    identity = service.create_author_identity(
+        label="fixture author",
+        trip_aliases=("fixture-trip",),
+        configured_by="user",
+        evidence="fixture identity evidence",
+    )
+    article_ids = tuple(range(1, 1_002))
+
+    with pytest.raises(InputValidationError, match="article parse IDs require 1-1000"):
+        service.create_run(
+            author_identity_id=identity.id,
+            thread_parse_ids=(1,),
+            article_parse_ids=article_ids,
+            selected_match_run_ids=article_ids,
+        )

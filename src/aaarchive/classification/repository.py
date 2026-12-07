@@ -11,6 +11,7 @@ from aaarchive.classification.models import (
     ActiveMatchDecision,
     ActorStatus,
     ArticleCoverage,
+    AuthorCapAlias,
     AuthorIdentity,
     ClassificationInput,
     ClassificationListingCandidateReference,
@@ -40,6 +41,8 @@ from aaarchive.discovery.models import SearchPage
 from aaarchive.errors import InputValidationError, WorkspaceError
 from aaarchive.workspace import Workspace, timestamp
 
+_SQLITE_SAFE_ID_BATCH_SIZE = 900
+
 
 class ClassificationRepository:
     """Load explicit I3 evidence and persist/read immutable classification runs."""
@@ -52,6 +55,7 @@ class ClassificationRepository:
         *,
         label: str,
         trip_aliases: tuple[str, ...],
+        cap_aliases: tuple[AuthorCapAlias, ...],
         configured_by: str,
         evidence: str,
     ) -> AuthorIdentity:
@@ -61,6 +65,15 @@ class ClassificationRepository:
                 "configured_by": configured_by,
                 "evidence": evidence,
                 "trip_aliases": sorted(trip_aliases),
+                "cap_aliases": sorted(
+                    (
+                        alias.provider,
+                        alias.board_key,
+                        alias.exact_name,
+                        alias.evidence.strip(),
+                    )
+                    for alias in cap_aliases
+                ),
             }
         )
         with connect_database(self.workspace.db_path) as connection:
@@ -97,6 +110,32 @@ class ClassificationRepository:
                         (
                             (identity_id, ordinal, trip)
                             for ordinal, trip in enumerate(trip_aliases, start=1)
+                        ),
+                    )
+                    connection.executemany(
+                        """INSERT INTO author_identity_cap_aliases (
+                            author_identity_id, ordinal, provider, board_key, exact_name, evidence
+                        ) VALUES (?, ?, ?, ?, ?, ?)""",
+                        (
+                            (
+                                identity_id,
+                                ordinal,
+                                alias.provider,
+                                alias.board_key,
+                                alias.exact_name,
+                                alias.evidence.strip(),
+                            )
+                            for ordinal, alias in enumerate(
+                                sorted(
+                                    cap_aliases,
+                                    key=lambda item: (
+                                        item.provider,
+                                        item.board_key,
+                                        item.exact_name,
+                                    ),
+                                ),
+                                start=1,
+                            )
                         ),
                     )
                     row = connection.execute(
@@ -587,13 +626,17 @@ class ClassificationRepository:
     def _load_parses(
         self, connection: sqlite3.Connection, parse_ids: tuple[int, ...], expected_kind: str
     ) -> tuple[ParseFingerprint, ...]:
-        placeholders = ",".join("?" for _ in parse_ids)
-        rows = connection.execute(
-            f"""SELECT p.id, p.page_kind, p.status, p.input_fingerprint
-                FROM parse_records AS p JOIN fetch_records AS f ON f.id = p.fetch_id
-                WHERE f.project_id = ? AND p.id IN ({placeholders})""",
-            (self.workspace.project.id, *parse_ids),
-        ).fetchall()
+        rows: list[sqlite3.Row] = []
+        for batch in _id_batches(parse_ids):
+            placeholders = ",".join("?" for _ in batch)
+            rows.extend(
+                connection.execute(
+                    f"""SELECT p.id, p.page_kind, p.status, p.input_fingerprint
+                        FROM parse_records AS p JOIN fetch_records AS f ON f.id = p.fetch_id
+                        WHERE f.project_id = ? AND p.id IN ({placeholders})""",
+                    (self.workspace.project.id, *batch),
+                ).fetchall()
+            )
         by_id = {int(row["id"]): row for row in rows}
         if len(by_id) != len(parse_ids):
             missing = [parse_id for parse_id in parse_ids if parse_id not in by_id]
@@ -627,11 +670,15 @@ class ClassificationRepository:
         article_parse_ids: tuple[int, ...],
         match_run_ids: tuple[int, ...],
     ) -> tuple[SelectedMatchRun, ...]:
-        placeholders = ",".join("?" for _ in match_run_ids)
-        rows = connection.execute(
-            f"SELECT * FROM match_runs WHERE project_id = ? AND id IN ({placeholders})",
-            (self.workspace.project.id, *match_run_ids),
-        ).fetchall()
+        rows: list[sqlite3.Row] = []
+        for batch in _id_batches(match_run_ids):
+            placeholders = ",".join("?" for _ in batch)
+            rows.extend(
+                connection.execute(
+                    f"SELECT * FROM match_runs WHERE project_id = ? AND id IN ({placeholders})",
+                    (self.workspace.project.id, *batch),
+                ).fetchall()
+            )
         by_id = {int(row["id"]): row for row in rows}
         if len(by_id) != len(match_run_ids):
             missing = [run_id for run_id in match_run_ids if run_id not in by_id]
@@ -709,15 +756,19 @@ class ClassificationRepository:
     def _load_listed_posts(
         self, connection: sqlite3.Connection, parse_ids: tuple[int, ...]
     ) -> tuple[ListedPostRecord, ...]:
-        placeholders = ",".join("?" for _ in parse_ids)
-        rows = connection.execute(
-            f"""SELECT lp.id, lp.parse_id, lp.ordinal FROM listed_posts AS lp
-                JOIN parse_records AS p ON p.id = lp.parse_id
-                JOIN fetch_records AS f ON f.id = p.fetch_id
-                WHERE f.project_id = ? AND lp.parse_id IN ({placeholders})
-                ORDER BY lp.parse_id, lp.ordinal, lp.id""",
-            (self.workspace.project.id, *parse_ids),
-        ).fetchall()
+        rows: list[sqlite3.Row] = []
+        for batch in _id_batches(parse_ids):
+            placeholders = ",".join("?" for _ in batch)
+            rows.extend(
+                connection.execute(
+                    f"""SELECT lp.id, lp.parse_id, lp.ordinal FROM listed_posts AS lp
+                        JOIN parse_records AS p ON p.id = lp.parse_id
+                        JOIN fetch_records AS f ON f.id = p.fetch_id
+                        WHERE f.project_id = ? AND lp.parse_id IN ({placeholders})""",
+                    (self.workspace.project.id, *batch),
+                ).fetchall()
+            )
+        rows.sort(key=lambda row: (int(row["parse_id"]), int(row["ordinal"]), int(row["id"])))
         return tuple(
             ListedPostRecord(int(row["id"]), int(row["parse_id"]), int(row["ordinal"]))
             for row in rows
@@ -732,27 +783,44 @@ class ClassificationRepository:
         selected_thread_ids: set[int],
     ) -> tuple[tuple[MatchCandidateRecord, ...], tuple[ActiveMatchDecision, ...]]:
         run_ids = tuple(item.id for item in runs)
-        placeholders = ",".join("?" for _ in run_ids)
         listed_by_id = {item.id: item for item in listed_posts}
         run_by_id = {item.id: item for item in runs}
-        rows = connection.execute(
-            f"SELECT * FROM match_candidates WHERE match_run_id IN ({placeholders}) "
-            "ORDER BY match_run_id, listed_post_id, id",
-            run_ids,
-        ).fetchall()
+        rows: list[sqlite3.Row] = []
+        for batch in _id_batches(run_ids):
+            placeholders = ",".join("?" for _ in batch)
+            rows.extend(
+                connection.execute(
+                    f"SELECT * FROM match_candidates WHERE match_run_id IN ({placeholders})",
+                    batch,
+                ).fetchall()
+            )
+        rows.sort(
+            key=lambda row: (
+                int(row["match_run_id"]),
+                int(row["listed_post_id"]),
+                int(row["id"]),
+            )
+        )
         candidate_ids = tuple(int(row["id"]) for row in rows)
         decision_by_candidate: dict[int, ActiveMatchDecision] = {}
         if candidate_ids:
-            run_placeholders = ",".join("?" for _ in run_ids)
-            decision_rows = connection.execute(
-                """SELECT d.* FROM match_decisions AS d
-                   JOIN match_candidates AS c ON c.id = d.match_candidate_id
-                   JOIN match_runs AS r ON r.id = c.match_run_id
-                   WHERE r.project_id = ? AND c.match_run_id IN ("""
-                + run_placeholders
-                + ") ORDER BY d.match_candidate_id, d.revision",
-                (self.workspace.project.id, *run_ids),
-            ).fetchall()
+            decision_rows: list[sqlite3.Row] = []
+            for batch in _id_batches(run_ids):
+                run_placeholders = ",".join("?" for _ in batch)
+                decision_rows.extend(
+                    connection.execute(
+                        """SELECT d.* FROM match_decisions AS d
+                           JOIN match_candidates AS c ON c.id = d.match_candidate_id
+                           JOIN match_runs AS r ON r.id = c.match_run_id
+                           WHERE r.project_id = ? AND c.match_run_id IN ("""
+                        + run_placeholders
+                        + ")",
+                        (self.workspace.project.id, *batch),
+                    ).fetchall()
+                )
+            decision_rows.sort(
+                key=lambda row: (int(row["match_candidate_id"]), int(row["revision"]))
+            )
             for row in decision_rows:
                 candidate_id = int(row["match_candidate_id"])
                 decision_by_candidate[candidate_id] = ActiveMatchDecision(
@@ -814,6 +882,12 @@ class ClassificationRepository:
             "WHERE author_identity_id = ? ORDER BY ordinal",
             (int(row["id"]),),
         ).fetchall()
+        cap_aliases = connection.execute(
+            """SELECT provider, board_key, exact_name, evidence
+               FROM author_identity_cap_aliases
+               WHERE author_identity_id = ? ORDER BY ordinal""",
+            (int(row["id"]),),
+        ).fetchall()
         return AuthorIdentity(
             int(row["id"]),
             str(row["project_id"]),
@@ -823,6 +897,15 @@ class ClassificationRepository:
             tuple(str(item["exact_value"]) for item in aliases),
             str(row["config_fingerprint"]),
             str(row["created_at"]),
+            cap_aliases=tuple(
+                AuthorCapAlias(
+                    str(item["provider"]),
+                    str(item["board_key"]),
+                    str(item["exact_name"]),
+                    str(item["evidence"]),
+                )
+                for item in cap_aliases
+            ),
         )
 
     def _run_from_row(self, row: sqlite3.Row, connection: sqlite3.Connection) -> ClassificationRun:
@@ -986,6 +1069,13 @@ def _json_int_tuple(value: str, description: str) -> tuple[int, ...]:
 
 def _sha256_json(value: object) -> str:
     return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
+
+
+def _id_batches(values: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
+    return tuple(
+        values[start : start + _SQLITE_SAFE_ID_BATCH_SIZE]
+        for start in range(0, len(values), _SQLITE_SAFE_ID_BATCH_SIZE)
+    )
 
 
 def _optional_int(value: object) -> int | None:

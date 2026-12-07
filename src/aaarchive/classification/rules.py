@@ -22,7 +22,7 @@ from aaarchive.classification.models import (
     WorkBelonging,
 )
 
-RULES_VERSION: Final = "i4a-author-classification-2"
+RULES_VERSION: Final = "i4a-author-classification-3"
 ListingResolution = Literal["linked", "held"]
 
 
@@ -51,6 +51,7 @@ def build_classification_plan(value: ClassificationInput) -> ClassificationPlan:
         status == "succeeded" for status in article_parse_status.values()
     )
     identity_aliases = set(value.identity.trip_aliases)
+    identity_cap_aliases = value.identity.cap_aliases
     prepared: dict[str, _PreparedPost] = {}
     observation_drafts: dict[str, tuple[ClassificationObservationDraft, ...]] = {}
     for group_key, observations in observations_by_subject.items():
@@ -94,8 +95,19 @@ def build_classification_plan(value: ClassificationInput) -> ClassificationPlan:
                     actor_reason = "exact_trip_not_in_identity"
                 hold_reason = None
             else:
-                actor_status = "unknown"
-                actor_reason = "trip_missing_uid_not_used"
+                exact_cap_match = any(
+                    observation.provider == alias.provider
+                    and observation.board_key == alias.board_key
+                    and observation.name == alias.exact_name
+                    for alias in identity_cap_aliases
+                    for observation in observations
+                )
+                if exact_cap_match:
+                    actor_status = "target_author"
+                    actor_reason = "exact_scoped_cap_alias_match"
+                else:
+                    actor_status = "unknown"
+                    actor_reason = "trip_missing_uid_not_used"
                 hold_reason = None
             roles = tuple(
                 ClassificationObservationDraft(
@@ -229,7 +241,11 @@ def build_classification_plan(value: ClassificationInput) -> ClassificationPlan:
         actor_status = state.actor_status
         if actor_status == "target_author" and listing_status == "listed":
             work_belonging: WorkBelonging = "target"
-            work_reason = "target_author_exact_trip_and_listed"
+            work_reason = (
+                "target_author_exact_cap_and_listed"
+                if state.actor_reason == "exact_scoped_cap_alias_match"
+                else "target_author_exact_trip_and_listed"
+            )
         else:
             work_belonging = "unknown"
             work_reason = "work_membership_not_classified_in_i4a"

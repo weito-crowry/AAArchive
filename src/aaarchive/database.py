@@ -9,7 +9,7 @@ from typing import Final
 from aaarchive.curation.schema import V6_REQUIRED_COLUMNS, V6_TABLE_NAMES, V6_TABLE_STATEMENTS
 from aaarchive.errors import UnsupportedSchemaError
 
-SCHEMA_VERSION: Final = 6
+SCHEMA_VERSION: Final = 7
 BUSY_TIMEOUT_MS: Final = 5_000
 
 _SCHEMA_V1_STATEMENTS: Final[tuple[str, ...]] = (
@@ -930,6 +930,20 @@ _V5_REQUIRED_COLUMNS: Final[dict[str, frozenset[str]]] = {
 }
 _V5_TABLE_NAMES: Final[frozenset[str]] = frozenset(_V5_REQUIRED_COLUMNS)
 _V6_TABLE_NAMES: Final[frozenset[str]] = V6_TABLE_NAMES
+_V7_REQUIRED_COLUMNS: Final[dict[str, frozenset[str]]] = {
+    "author_identity_cap_aliases": frozenset(
+        {
+            "id",
+            "author_identity_id",
+            "ordinal",
+            "provider",
+            "board_key",
+            "exact_name",
+            "evidence",
+        }
+    )
+}
+_V7_TABLE_NAMES: Final[frozenset[str]] = frozenset(_V7_REQUIRED_COLUMNS)
 
 
 @contextmanager
@@ -948,7 +962,7 @@ def connect_database(path: Path) -> Iterator[sqlite3.Connection]:
 def create_schema(
     connection: sqlite3.Connection, project_id: str, name: str, created_at: str
 ) -> None:
-    """空のversion 0 databaseをv6と作品1件で初期化する。"""
+    """空のversion 0 databaseを最新schemaと作品1件で初期化する。"""
     try:
         connection.execute("BEGIN IMMEDIATE")
         for statement in _SCHEMA_V1_STATEMENTS:
@@ -958,6 +972,7 @@ def create_schema(
         _create_v4_tables(connection)
         _create_v5_tables(connection)
         _create_v6_tables(connection)
+        _create_v7_tables(connection)
         connection.execute(
             "INSERT INTO projects (id, name, created_at) VALUES (?, ?, ?)",
             (project_id, name, created_at),
@@ -976,10 +991,10 @@ def migrate_schema(connection: sqlite3.Connection) -> bool:
     if version == SCHEMA_VERSION:
         ensure_supported_schema(connection)
         return False
-    if version not in {1, 2, 3, 4, 5}:
+    if version not in {1, 2, 3, 4, 5, 6}:
         raise UnsupportedSchemaError(
             "unsupported workspace schema version "
-            f"{version}; expected 1, 2, 3, 4, or {SCHEMA_VERSION}"
+            f"{version}; expected 1, 2, 3, 4, 5, 6, or {SCHEMA_VERSION}"
         )
     try:
         connection.execute("BEGIN IMMEDIATE")
@@ -1011,7 +1026,7 @@ def migrate_schema(connection: sqlite3.Connection) -> bool:
                 | _V4_REQUIRED_COLUMNS,
                 "v4",
             )
-        else:
+        elif version == 5:
             _validate_schema(
                 connection,
                 _V1_TABLE_NAMES
@@ -1026,13 +1041,32 @@ def migrate_schema(connection: sqlite3.Connection) -> bool:
                 | _V5_REQUIRED_COLUMNS,
                 "v5",
             )
+        else:
+            _validate_schema(
+                connection,
+                _V1_TABLE_NAMES
+                | _V2_TABLE_NAMES
+                | _V3_TABLE_NAMES
+                | _V4_TABLE_NAMES
+                | _V5_TABLE_NAMES
+                | _V6_TABLE_NAMES,
+                _V1_REQUIRED_COLUMNS
+                | _V2_REQUIRED_COLUMNS
+                | _V3_REQUIRED_COLUMNS
+                | _V4_REQUIRED_COLUMNS
+                | _V5_REQUIRED_COLUMNS
+                | V6_REQUIRED_COLUMNS,
+                "v6",
+            )
         if version == 1:
             _create_v3_tables(connection)
         if version <= 3:
             _create_v4_tables(connection)
         if version <= 4:
             _create_v5_tables(connection)
-        _create_v6_tables(connection)
+        if version <= 5:
+            _create_v6_tables(connection)
+        _create_v7_tables(connection)
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         connection.commit()
     except Exception:
@@ -1056,14 +1090,16 @@ def ensure_supported_schema(connection: sqlite3.Connection) -> None:
         | _V3_TABLE_NAMES
         | _V4_TABLE_NAMES
         | _V5_TABLE_NAMES
-        | _V6_TABLE_NAMES,
+        | _V6_TABLE_NAMES
+        | _V7_TABLE_NAMES,
         _V1_REQUIRED_COLUMNS
         | _V2_REQUIRED_COLUMNS
         | _V3_REQUIRED_COLUMNS
         | _V4_REQUIRED_COLUMNS
         | _V5_REQUIRED_COLUMNS
-        | V6_REQUIRED_COLUMNS,
-        "v6",
+        | V6_REQUIRED_COLUMNS
+        | _V7_REQUIRED_COLUMNS,
+        "v7",
     )
 
 
@@ -1195,6 +1231,29 @@ def _create_v6_tables(connection: sqlite3.Connection) -> None:
     connection.execute(
         "CREATE INDEX idx_curation_author_override_post "
         "ON curation_author_overrides(curation_run_id, classification_post_id, revision DESC)"
+    )
+
+
+def _create_v7_tables(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        """CREATE TABLE author_identity_cap_aliases (
+            id INTEGER PRIMARY KEY,
+            author_identity_id INTEGER NOT NULL
+                REFERENCES author_identities(id) ON DELETE CASCADE,
+            ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+            provider TEXT NOT NULL CHECK (provider = 'shitaraba'),
+            board_key TEXT NOT NULL CHECK (length(trim(board_key)) > 0),
+            exact_name TEXT NOT NULL CHECK (
+                length(trim(exact_name)) > 0 AND substr(exact_name, -1) = '★'
+            ),
+            evidence TEXT NOT NULL CHECK (length(trim(evidence)) > 0),
+            UNIQUE (author_identity_id, ordinal),
+            UNIQUE (author_identity_id, provider, board_key, exact_name)
+        )"""
+    )
+    connection.execute(
+        "CREATE INDEX idx_author_identity_cap_alias_scope "
+        "ON author_identity_cap_aliases(provider, board_key, exact_name)"
     )
 
 

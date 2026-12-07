@@ -6,6 +6,7 @@ from typing import cast
 
 from aaarchive.classification.models import (
     ArticleCoverage,
+    AuthorCapAlias,
     AuthorIdentity,
     ClassificationInput,
     ClassificationPost,
@@ -18,11 +19,16 @@ from aaarchive.classification.repository import ClassificationRepository
 from aaarchive.classification.rules import RULES_VERSION, build_classification_plan
 from aaarchive.discovery.models import SearchPage
 from aaarchive.errors import InputValidationError
+from aaarchive.limits import (
+    MAX_AUTHOR_IDENTITY_ALIASES,
+    MAX_SNAPSHOT_ARTICLE_INPUTS,
+    MAX_THREAD_PARSE_INPUTS,
+)
 from aaarchive.workspace import Workspace
 
-_MAX_IDENTITY_ALIASES = 20
-_MAX_THREAD_PARSE_IDS = 50
-_MAX_ARTICLE_PARSE_IDS = 200
+_MAX_IDENTITY_ALIASES = MAX_AUTHOR_IDENTITY_ALIASES
+_MAX_THREAD_PARSE_IDS = MAX_THREAD_PARSE_INPUTS
+_MAX_ARTICLE_PARSE_IDS = MAX_SNAPSHOT_ARTICLE_INPUTS
 _MAX_PAGE_SIZE = 200
 _ACTORS = frozenset({"target_author", "other_author", "unknown"})
 _LISTING = frozenset({"listed", "not_listed", "unknown"})
@@ -46,6 +52,7 @@ class ClassificationService:
         trip_aliases: tuple[str, ...],
         configured_by: str,
         evidence: str,
+        cap_aliases: tuple[AuthorCapAlias, ...] = (),
     ) -> AuthorIdentity:
         cleaned_label = label.strip()
         cleaned_evidence = evidence.strip()
@@ -55,19 +62,46 @@ class ClassificationService:
             raise InputValidationError("author identity evidence must not be empty")
         if configured_by not in {"user", "agent"}:
             raise InputValidationError("configured_by must be user or agent")
-        if not trip_aliases or len(trip_aliases) > _MAX_IDENTITY_ALIASES:
+        if not trip_aliases and not cap_aliases:
+            raise InputValidationError("author identity requires at least one trip or cap alias")
+        if len(trip_aliases) + len(cap_aliases) > _MAX_IDENTITY_ALIASES:
             raise InputValidationError(
-                f"author identity requires 1-{_MAX_IDENTITY_ALIASES} exact trip aliases"
+                f"author identity supports at most {_MAX_IDENTITY_ALIASES} total aliases"
             )
         if any(not isinstance(alias, str) or not alias for alias in trip_aliases):
             raise InputValidationError("trip aliases must be non-empty exact strings")
         if len(set(trip_aliases)) != len(trip_aliases):
             raise InputValidationError("trip aliases must be unique")
+        cap_keys: set[tuple[str, str, str]] = set()
+        for alias in cap_aliases:
+            if not isinstance(alias, AuthorCapAlias):
+                raise InputValidationError("cap aliases must use AuthorCapAlias values")
+            if alias.provider != "shitaraba":
+                raise InputValidationError("cap alias provider must be shitaraba")
+            if not alias.board_key or alias.board_key.strip() != alias.board_key:
+                raise InputValidationError("cap alias board scope must be an exact non-empty key")
+            if (
+                not alias.exact_name
+                or alias.exact_name.strip() != alias.exact_name
+                or not alias.exact_name.endswith("★")
+            ):
+                raise InputValidationError(
+                    "cap alias must use an exact formal cap name ending in ★"
+                )
+            if not isinstance(alias.evidence, str) or not alias.evidence.strip():
+                raise InputValidationError("cap alias evidence must not be empty")
+            cap_key = (alias.provider, alias.board_key, alias.exact_name)
+            if cap_key in cap_keys:
+                raise InputValidationError(
+                    "cap aliases must be unique by provider, board, and name"
+                )
+            cap_keys.add(cap_key)
         return self.repository.create_author_identity(
             label=cleaned_label,
             trip_aliases=trip_aliases,
             configured_by=configured_by,
             evidence=cleaned_evidence,
+            cap_aliases=cap_aliases,
         )
 
     def list_author_identities(

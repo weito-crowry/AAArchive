@@ -3,16 +3,18 @@
 import json
 from collections.abc import Callable, Iterable
 from dataclasses import asdict
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, TypedDict, cast
 
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
+from pydantic import Field
 
 from aaarchive import __version__
 from aaarchive.acquisition import AcquisitionService
 from aaarchive.classification.models import (
     Acceptance,
     ActorStatus,
+    AuthorCapAlias,
     ListingStatus,
     PostKind,
     WorkBelonging,
@@ -47,6 +49,7 @@ from aaarchive.curation.service import (
 from aaarchive.curation.service import (
     MAX_PAGE_SIZE as MAX_CURATION_PAGE,
 )
+from aaarchive.database import SCHEMA_VERSION
 from aaarchive.discovery.bulk_matching import (
     MAX_BULK_ARTICLE_PARSE_IDS,
     MAX_MATCH_CANDIDATE_PARSE_IDS,
@@ -55,6 +58,11 @@ from aaarchive.discovery.bulk_matching import (
 from aaarchive.discovery.service import CandidateStatus, DiscoveryService, MechanicalStatus
 from aaarchive.errors import InputValidationError
 from aaarchive.http_acquisition import URLValidator
+from aaarchive.limits import (
+    MAX_AUTHOR_IDENTITY_ALIASES,
+    MAX_SNAPSHOT_ARTICLE_INPUTS,
+    MAX_THREAD_PARSE_INPUTS,
+)
 from aaarchive.mcp.auth import JWTAccessTokenVerifier, OAuthJWTConfig
 from aaarchive.mcp.curation_tools import register_curation_tools
 from aaarchive.mcp.projects import ProjectRegistry
@@ -76,6 +84,13 @@ _PAGE_KINDS: tuple[PageKind, ...] = (
     "unknown",
 )
 _SOURCE_KINDS = ("aggregator_index", "aggregator_article", "board_index", "thread", "unknown")
+
+
+class CapAliasInput(TypedDict):
+    provider: Annotated[Literal["shitaraba"], Field(description="cap alias provider scope")]
+    board_key: Annotated[str, Field(description="exact Shitaraba board key")]
+    exact_name: Annotated[str, Field(description="exact formal cap name ending in ★")]
+    evidence: Annotated[str, Field(description="observed provenance for this scoped cap alias")]
 
 
 class MCPToolset:
@@ -137,7 +152,7 @@ class MCPToolset:
                 {
                     "name": "AAArchive",
                     "version": __version__,
-                    "schema_version": 6,
+                    "schema_version": SCHEMA_VERSION,
                     "tools": [
                         "project_list",
                         "project_create",
@@ -192,10 +207,16 @@ class MCPToolset:
                     },
                     "classification_limits": {
                         "rules_version": RULES_VERSION,
-                        "trip_aliases_max": 20,
-                        "thread_parse_ids_max": 50,
-                        "article_parse_ids_max": 200,
-                        "selected_match_run_ids_max": 200,
+                        "trip_aliases_max": MAX_AUTHOR_IDENTITY_ALIASES,
+                        "cap_aliases_max": MAX_AUTHOR_IDENTITY_ALIASES,
+                        "identity_aliases_total_max": MAX_AUTHOR_IDENTITY_ALIASES,
+                        "cap_alias_match_rule": (
+                            "exact name + provider=shitaraba + exact board key; "
+                            "only when trip is absent"
+                        ),
+                        "thread_parse_ids_max": MAX_THREAD_PARSE_INPUTS,
+                        "article_parse_ids_max": MAX_SNAPSHOT_ARTICLE_INPUTS,
+                        "selected_match_run_ids_max": MAX_SNAPSHOT_ARTICLE_INPUTS,
                         "page_max": 50,
                         "article_coverage_default": "unknown",
                         "article_coverage_values": ["complete", "partial", "unknown"],
@@ -753,14 +774,20 @@ class MCPToolset:
             return _render(asdict(status))
 
         @register_tool(
-            "Create or reuse an explicit author identity from exact trip aliases and provenance."
+            "Create or reuse an explicit author identity from exact trip aliases and "
+            "evidence-backed Shitaraba formal caps scoped to an exact board. A cap matches "
+            "only when the post has no trip."
         )
         def author_identity_create(
             project_id: str,
             label: str,
-            trip_aliases: list[str],
+            trip_aliases: Annotated[list[str], Field(max_length=MAX_AUTHOR_IDENTITY_ALIASES)],
             evidence: str,
             configured_by: Literal["user", "agent"] = "user",
+            cap_aliases: Annotated[
+                list[CapAliasInput] | None,
+                Field(max_length=MAX_AUTHOR_IDENTITY_ALIASES),
+            ] = None,
         ) -> str:
             identity = ClassificationService(
                 self.registry.get(project_id).workspace
@@ -769,6 +796,7 @@ class MCPToolset:
                 trip_aliases=tuple(trip_aliases),
                 configured_by=configured_by,
                 evidence=evidence,
+                cap_aliases=tuple(AuthorCapAlias(**alias) for alias in (cap_aliases or ())),
             )
             return _render(asdict(identity))
 
@@ -787,9 +815,15 @@ class MCPToolset:
         def classification_create(
             project_id: str,
             author_identity_id: int,
-            thread_parse_ids: list[int],
-            article_parse_ids: list[int],
-            selected_match_run_ids: list[int],
+            thread_parse_ids: Annotated[
+                list[int], Field(min_length=1, max_length=MAX_THREAD_PARSE_INPUTS)
+            ],
+            article_parse_ids: Annotated[
+                list[int], Field(min_length=1, max_length=MAX_SNAPSHOT_ARTICLE_INPUTS)
+            ],
+            selected_match_run_ids: Annotated[
+                list[int], Field(min_length=1, max_length=MAX_SNAPSHOT_ARTICLE_INPUTS)
+            ],
             article_coverage: Literal["complete", "partial", "unknown"] = "unknown",
         ) -> str:
             result = ClassificationService(self.registry.get(project_id).workspace).create_run(

@@ -3,10 +3,11 @@
 import json
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
 
 from aaarchive.classification.models import (
     ActorStatus,
@@ -18,8 +19,8 @@ from aaarchive.curation.novel_export import (
     MAX_NOVEL_RESPONSE_BYTES,
     NovelExportService,
 )
+from aaarchive.curation.service import MAX_ARTICLE_ORDER, CurationService
 from aaarchive.curation.service import MAX_PAGE_SIZE as MAX_CURATION_PAGE
-from aaarchive.curation.service import CurationService
 from aaarchive.errors import InputValidationError
 from aaarchive.mcp.projects import ProjectRegistry
 
@@ -38,12 +39,14 @@ def register_curation_tools(
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         return server.tool(description=description, meta=tool_meta)
 
-    @register_tool("Create or reuse a v6 episode curation snapshot from explicit I4-A/B inputs.")
+    @register_tool("Create or reuse a v7 episode curation snapshot from explicit I4-A/B inputs.")
     def curation_create(
         project_id: str,
         classification_run_id: int,
         semantic_result_ids: list[int],
-        article_order: list[dict[str, object]],
+        article_order: Annotated[
+            list[dict[str, object]], Field(min_length=1, max_length=MAX_ARTICLE_ORDER)
+        ],
         actor_label: str = "external-agent",
     ) -> str:
         result = CurationService(registry.get(project_id).workspace).create(

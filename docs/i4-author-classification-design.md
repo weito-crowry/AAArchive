@@ -113,3 +113,9 @@ author identityは作成後に上書きしない。別alias構成は別identity�
 ## I4-B/I5との境界
 
 I4-Bは外部Agentの構造化分類task/result、schema validation、cache、必要な前後文脈を追加できる。I5はepisode構成、訂正・補足、採否、exportを扱う。いずれもI4-Aのdeterministic snapshotと原本を上書きしない。
+
+## TaskHub #321 schema v7 extension
+
+分類runの`article_parse_ids`と`selected_match_run_ids`、I5-A curationの`article_order`は同じ上限1,000件に揃えた。thread parse上限50、検索ページ上限、MCP 60 KiB応答上限は維持する。900件単位でSQL ID照会を分割し、SQLiteの999 bind parameter環境でも1,000記事の分類を処理する。
+
+作者identityにはtrip aliasを保ったまま、`provider=shitaraba`・完全一致board_key・`★`で終わる完全一致cap名・観測根拠を持つcap aliasを追加できる。cap aliasは全観測でtripが欠損している場合に限りname/provider/board_keyの完全一致で適用する。非空の別tripは従来trip判定に進み、同名コテや別boardの同名は一致しない。TaskHub #321の実データ調査ではtripなしの`michi★`観測を確認できたboard scopeだけを設定した。schema v6→v7の加算migrationは新しいcap alias表だけを追加し、既存identity・classification/semantic/curation snapshotを更新しない。

@@ -40,6 +40,16 @@ def test_help_shows_cli_usage_and_version_option() -> None:
     assert "--version" in result.stdout
 
 
+def test_curation_create_help_reports_shared_article_order_limit(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        cli.main(["curation", "--help"])
+
+    assert raised.value.code == 0
+    assert "1000" in capsys.readouterr().out
+
+
 @pytest.mark.unit
 def test_version_prints_package_version() -> None:
     result = run_cli("--version")

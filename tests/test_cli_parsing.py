@@ -95,7 +95,7 @@ def test_adapters_list_and_project_migrate_emit_json(
 
     assert cli.main(["project", "migrate", "--workspace", str(workspace.root)]) == 0
     migration = _json_output(capsys)
-    assert migration == {"status": "succeeded", "migrated": False, "schema_version": 6}
+    assert migration == {"status": "succeeded", "migrated": False, "schema_version": 7}
 
 
 def test_parse_and_parsed_commands_page_and_opt_in_body(

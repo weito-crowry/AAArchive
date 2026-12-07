@@ -79,6 +79,7 @@ def _v1_workspace(tmp_path: Path) -> tuple[Path, SourceSeed, FetchRecord, bytes,
         charset_hint="utf-8",
     )
     with connect_database(workspace.db_path) as connection:
+        connection.execute("DROP TABLE author_identity_cap_aliases")
         for table in _V6_TABLES + _V5_TABLES + _V4_TABLES + _V3_TABLES + _V2_TABLES:
             connection.execute(f"DROP TABLE {table}")
         connection.execute("PRAGMA user_version = 1")
@@ -100,7 +101,7 @@ def test_migrate_v1_preserves_i1_records_and_raw_bytes(tmp_path: Path) -> None:
     assert artifact.relative_path == relative_path
     assert RawStore(root).read(fetch.artifact_sha256) == content
     with connect_database(workspace.db_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         assert connection.execute("SELECT COUNT(*) FROM parse_records").fetchone()[0] == 0
 
 

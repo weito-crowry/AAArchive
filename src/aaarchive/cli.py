@@ -12,7 +12,8 @@ from typing import Any, cast
 from aaarchive import __version__
 from aaarchive.acquisition import AcquisitionService
 from aaarchive.curation.novel_export import NovelExportService
-from aaarchive.curation.service import CurationService
+from aaarchive.curation.service import MAX_ARTICLE_ORDER, CurationService
+from aaarchive.database import SCHEMA_VERSION
 from aaarchive.errors import InputValidationError, WorkspaceError
 from aaarchive.links import LinkFilter, LinkService
 from aaarchive.parsing.models import ParsePage
@@ -76,7 +77,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     curation = commands.add_parser("curation", help="episode curationを管理する")
     curation_commands = curation.add_subparsers(dest="curation_command", required=True)
-    curation_create = curation_commands.add_parser("create", help="明示入力からsnapshotを作る")
+    curation_create = curation_commands.add_parser(
+        "create",
+        help=f"明示入力からsnapshotを作る（article_order最大{MAX_ARTICLE_ORDER}件）",
+    )
     curation_create.add_argument("--workspace", type=Path, required=True)
     curation_create.add_argument("--input-json", type=Path, required=True)
     curation_list = curation_commands.add_parser("list", help="curationをページング表示する")
@@ -255,7 +259,7 @@ def _dispatch(arguments: argparse.Namespace) -> tuple[dict[str, object], int]:
         return {
             "status": "succeeded",
             "migrated": migrated,
-            "schema_version": 6,
+            "schema_version": SCHEMA_VERSION,
         }, 0
     if arguments.command == "adapters" and arguments.adapter_command == "list":
         adapters = default_adapter_registry().list_adapters()

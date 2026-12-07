@@ -4,7 +4,7 @@ AA作品の原作探索・収集・整理基盤。利用者は作品とまとめ
 
 ## 現在の状態
 
-設計文書全体はDRAFTのまま。I0/I1の品質基盤・原本取得、I2-A/B/C/Dの共通解析モデル、I3-A/Bの探索・照合サービスとMCP、I4-Aの決定的作者識別・分類snapshot、I4-Bの外部Agent意味分類task/result基盤、I5-Aの話構成・訂正/補足・採否管理基盤、I6-Aのread-only小説化データ出力を実装した。新規workspaceはschema v6を使う。I3-Cやる夫BOOK実運用のcloseoutは[記録](docs/i3-yaruobook-operational-closeout.md)、I4-Aの契約と隔離実証は[設計](docs/i4-author-classification-design.md)・[実証記録](docs/i4a-yaruobook-isolated-proof.md)、I4-Bの契約は[設計](docs/i4b-semantic-classification-design.md)、I5-Aの契約は[設計](docs/i5-curation-design.md)、I6-Aの契約と実作品隔離出力は[設計](docs/superpowers/specs/2026-12-07-i6a-novel-export-design.md)・[closeout](docs/i6a-novel-export-closeout.md)を参照する。
+設計文書全体はDRAFTのまま。I0/I1の品質基盤・原本取得、I2-A/B/C/Dの共通解析モデル、I3-A/Bの探索・照合サービスとMCP、I4-Aの決定的作者識別・分類snapshot、I4-Bの外部Agent意味分類task/result基盤、I5-Aの話構成・訂正/補足・採否管理基盤、I6-Aのread-only小説化データ出力を実装した。新規workspaceはschema v7を使う。I3-Cやる夫BOOK実運用のcloseoutは[記録](docs/i3-yaruobook-operational-closeout.md)、I4-Aの契約と隔離実証は[設計](docs/i4-author-classification-design.md)・[実証記録](docs/i4a-yaruobook-isolated-proof.md)、I4-Bの契約は[設計](docs/i4b-semantic-classification-design.md)、I5-Aの契約は[設計](docs/i5-curation-design.md)、I6-Aの契約と実作品隔離出力は[設計](docs/superpowers/specs/2026-12-07-i6a-novel-export-design.md)・[closeout](docs/i6a-novel-export-closeout.md)を参照する。
 
 ## 開発環境
 
@@ -53,7 +53,7 @@ uv run aaarchive parsed show --workspace .\workspace --parse-id 1 --limit 20 --o
 
 `project init`以外は既存workspaceを要求する。`source add`はHTTP(S) URLを登録するが、自動巡回や取得は行わない。URLはfragmentを正規化時に取り除きqueryを保持する。HTTP(S)以外、userinfo付き、authority内に空白があるURLは入力エラーとして扱う。HTTP cacheは同じ正規化URLの最後の成功を使い、`--refresh`はHTTP要求を再実行する。取得原本はContent-Encoding展開後の本文バイト列をSHA-256で識別し、`raw/<sha256>.bin`へ一度だけ書く。内容が変わった再取得も前の原本を保持する。
 
-新規workspaceはSQLite schema v6。既存v1〜v5は`project migrate`でv6へ明示移行する。v4 migrationはI1/I2/I3を保持してI4-A表を追加し、v5 migrationはsemantic task/result表、v6 migrationはI5-A curation snapshot/episode/item/revision表を追加する。移行は原本を再取得せず、最新versionへの再実行は変更なし、未知versionは拒否する。既存データが重要な場合は移行前にSQLite backup APIで別ファイルへ保存し、移行後に`project status`と必要なfetch/原本を確認する。サイト解析は保存済みfetchだけを読み、HTTP再取得は行わない。2026-12-02のI2受入記録にあるschema v2は当時の履歴であり、現在の契約はv6。
+新規workspaceはSQLite schema v7。既存v1〜v6は`project migrate`でv7へ明示移行する。v4 migrationはI1/I2/I3を保持してI4-A表を追加し、v5 migrationはsemantic task/result表、v6 migrationはI5-A curation snapshot/episode/item/revision表、v7 migrationはboard scope付きしたらば正式cap alias表を加算する。移行は原本を再取得せず、最新versionへの再実行は変更なし、未知versionは拒否する。既存データが重要な場合は移行前にSQLite backup APIで別ファイルへ保存し、移行後に`project status`と必要なfetch/原本を確認する。サイト解析は保存済みfetchだけを読み、HTTP再取得は行わない。2026-12-02のI2受入記録にあるschema v2は当時の履歴であり、現在の契約はv7。
 
 `parse`はfetch URLに対応するadapterを選び、`--kind`/`--adapter`で明示指定できる。`--refresh`は原本を再取得せず新しいparse観測を作る。同条件の成功結果は再利用し、部分/失敗結果や異なるadapter revisionは別parseとして保持する。`parsed list`と`parsed show`は`--limit`/`--offset`でページングする。本文は既定で省略され、`parsed show --include-body`で要求したページ分だけ返す。parseのpartial/failed/unsupported、結果なしは終了コード1、入力不正は2。adapter一覧と成功/再利用済みparse、通常のread操作は0を返す。
 
@@ -258,7 +258,7 @@ MCPは`semantic_task_create`（最大20 post ID、同条件再利用）、`seman
 
 ## I5-A 話構成・訂正・採否管理
 
-schema v6は、指定したI4-A run、同run内の選択semantic result IDs、順序根拠付き記事parse列から再利用可能なcuration snapshotを作る。1記事を1 episodeの暫定seedとし、掲載行は記事内の掲載順で別occurrenceとして保持する。未照合/held行と未掲載対象作者候補も本文を複製せず参照として残す。記事順は取得ID順から推定せず、保存済み目次・Agent指定・仮順・不明を区別する。入力が同じなら既存revisionを維持したままsnapshotを再利用する。
+schema v6以降のcurationは、指定したI4-A run、同run内の選択semantic result IDs、順序根拠付き記事parse列から再利用可能なcuration snapshotを作る。分類・curationのarticle入力上限はschema v7で共通1,000件とし、ページングと60 KiB応答上限は維持する。1記事を1 episodeの暫定seedとし、掲載行は記事内の掲載順で別occurrenceとして保持する。未照合/held行と未掲載対象作者候補も本文を複製せず参照として残す。記事順は取得ID順から推定せず、保存済み目次・Agent指定・仮順・不明を区別する。入力が同じなら既存revisionを維持したままsnapshotを再利用する。
 
 `curation_apply`は期待revision付きの最大200操作を一括検証・保存する。記事単位の一括採否、話の作成/統合/分割/順序変更、投稿の移動/並替/追加/除外、本文/補足section、Unicode code point span、訂正/補足/重複/導入参照、post単位author overrideを扱う。採否と役割・sectionは別軸。revisionは最大10,000 item IDを対象とするbulk操作を受け、同じrequestの再送は冪等、古いrevisionは拒否する。I4-A判定とoverlayは両方表示し、原作本文は不変。訂正適用後の本文はprojectionで読み出せる。I6-Aは指定revisionをread-onlyでexportする。
 

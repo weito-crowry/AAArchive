@@ -124,7 +124,9 @@ async def _exercise_mcp(tmp_path: Path) -> None:
         async with Client(
             streamable_http_client("http://127.0.0.1/mcp", http_client=http_client)
         ) as client:
-            tool_names = {tool.name for tool in (await client.list_tools()).tools}
+            listed_tools = (await client.list_tools()).tools
+            tool_names = {tool.name for tool in listed_tools}
+            tools_by_name = {tool.name: tool.input_schema for tool in listed_tools}
             assert {
                 "describe",
                 "project_list",
@@ -168,8 +170,26 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                 "curation_progress",
             } <= tool_names
             assert len(tool_names) == 41
+            classification_schema = tools_by_name["classification_create"]["properties"]
+            assert classification_schema["thread_parse_ids"]["maxItems"] == 50
+            assert classification_schema["article_parse_ids"]["maxItems"] == 1000
+            assert classification_schema["selected_match_run_ids"]["maxItems"] == 1000
+            curation_schema = tools_by_name["curation_create"]["properties"]
+            assert curation_schema["article_order"]["maxItems"] == 1000
+            identity_schema = tools_by_name["author_identity_create"]["properties"]
+            cap_alias_array_schema = identity_schema["cap_aliases"]["anyOf"][0]
+            assert cap_alias_array_schema["maxItems"] == 20
             described = _decode(await client.call_tool("describe", {}))
-            assert described["schema_version"] == 6
+            assert described["schema_version"] == 7
+            assert described["classification_limits"]["article_parse_ids_max"] == 1000
+            assert described["classification_limits"]["selected_match_run_ids_max"] == 1000
+            assert described["classification_limits"]["cap_aliases_max"] == 20
+            assert described["classification_limits"]["identity_aliases_total_max"] == 20
+            assert described["classification_limits"]["cap_alias_match_rule"] == (
+                "exact name + provider=shitaraba + exact board key; only when trip is absent"
+            )
+            assert described["i5_curation"]["article_order_max"] == 1000
+            assert described["max_response_bytes"] == 60 * 1024
             assert described["i5_curation"]["rules_version"] == "i5a-curation-1"
             assert described["i5_curation"]["edit_operations_max"] == 200
             assert "relation_update" in described["i5_curation"]["operations"]
@@ -192,12 +212,17 @@ async def _exercise_mcp(tmp_path: Path) -> None:
             }
             assert described["classification_limits"] == {
                 "trip_aliases_max": 20,
+                "cap_aliases_max": 20,
+                "identity_aliases_total_max": 20,
+                "cap_alias_match_rule": (
+                    "exact name + provider=shitaraba + exact board key; only when trip is absent"
+                ),
                 "thread_parse_ids_max": 50,
-                "article_parse_ids_max": 200,
-                "selected_match_run_ids_max": 200,
+                "article_parse_ids_max": 1000,
+                "selected_match_run_ids_max": 1000,
                 "page_max": 50,
                 "article_coverage_default": "unknown",
-                "rules_version": "i4a-author-classification-2",
+                "rules_version": "i4a-author-classification-3",
                 "article_coverage_values": ["complete", "partial", "unknown"],
                 "actor_status_values": ["target_author", "other_author", "unknown"],
                 "listing_status_values": ["listed", "not_listed", "unknown"],
@@ -455,6 +480,14 @@ async def _exercise_mcp(tmp_path: Path) -> None:
                         "trip_aliases": ["◆TripA"],
                         "evidence": "User provided exact fixture alias",
                         "configured_by": "user",
+                        "cap_aliases": [
+                            {
+                                "provider": "shitaraba",
+                                "board_key": "otaku/12973",
+                                "exact_name": "michi★",
+                                "evidence": "Exact tripless fixture cap observation",
+                            }
+                        ],
                     },
                 )
             )
@@ -463,6 +496,7 @@ async def _exercise_mcp(tmp_path: Path) -> None:
             )
             assert identity_page["total"] == 1
             assert identity_page["items"][0]["id"] == identity["id"]
+            assert identity["cap_aliases"][0]["exact_name"] == "michi★"
             classification = _decode(
                 await client.call_tool(
                     "classification_create",

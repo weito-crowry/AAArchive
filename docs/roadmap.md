@@ -56,7 +56,7 @@ I4-A受入は架空fixtureのidentity・重複掲載・観測競合・判断履�
 
 ## 7. I5-A: 構成・訂正・採否管理基盤
 
-schema v6と[I5-A実装契約](i5-curation-design.md)を実装した。明示I4-A run/semantic result/article orderから、1記事1暫定episode・掲載occurrence・未掲載作者候補・held/unknown診断を原文参照だけでseedする。revision付きatomic edit、episode統合/分割/順序、本文/補足section、採否/role、Unicode span、訂正/補足/重複/導入参照、post単位author override、effective projection、CLI/MCPのページング・診断を備える。
+schema v6のcurationはschema v7に移行し、TaskHub #321で分類とcurationの入力上限を共通1,000へ拡張し、scope付きしたらば正式cap aliasを追加した。明示I4-A run/semantic result/article orderから、1記事1暫定episode・掲載occurrence・未掲載作者候補・held/unknown診断を原文参照だけでseedする。revision付きatomic edit、episode統合/分割/順序、本文/補足section、採否/role、Unicode span、訂正/補足/重複/導入参照、post単位author override、effective projection、CLI/MCPのページング・診断を備える。
 
 架空fixtureでは同じ記事内一括採否、episode merge/split、複合AA Unicode span、訂正projection、author override、atomic/replay、ページ/応答上限を検証する。I4-A/B・parse/rawは不変のまま扱う。実作品の意味判断・記事単位の順序根拠確定・全話の採否はAgent側で行う。I6 exportと本番migrationはこの実装単位に含めない。
 

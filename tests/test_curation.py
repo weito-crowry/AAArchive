@@ -1104,6 +1104,46 @@ def test_atomic_revisions_episode_merge_split_and_idempotent_replay(tmp_path: Pa
     assert service.episodes(created.id).total == 2
 
 
+def test_article_order_accepts_one_thousand_entries(tmp_path: Path) -> None:
+    workspace = _fixture(tmp_path / "workspace")
+    article_order = [
+        {
+            "parse_id": parse_id,
+            "order_state": "unknown",
+            "order_source": "unknown",
+            "evidence": "fixture order evidence",
+        }
+        for parse_id in range(1, 1_001)
+    ]
+
+    with pytest.raises(InputValidationError, match="classification run was not found"):
+        CurationService(workspace).create(
+            classification_run_id=999_999,
+            semantic_result_ids=(),
+            article_order=article_order,
+        )
+
+
+def test_article_order_rejects_more_than_one_thousand_entries(tmp_path: Path) -> None:
+    workspace = _fixture(tmp_path / "workspace")
+    article_order = [
+        {
+            "parse_id": parse_id,
+            "order_state": "unknown",
+            "order_source": "unknown",
+            "evidence": "fixture order evidence",
+        }
+        for parse_id in range(1, 1_002)
+    ]
+
+    with pytest.raises(InputValidationError, match="article_order requires 1-1000 entries"):
+        CurationService(workspace).create(
+            classification_run_id=999_999,
+            semantic_result_ids=(),
+            article_order=article_order,
+        )
+
+
 def test_unicode_spans_correction_projection_and_author_override_are_scoped(tmp_path: Path) -> None:
     workspace = _fixture(tmp_path / "workspace")
     with connect_database(workspace.db_path) as connection:
