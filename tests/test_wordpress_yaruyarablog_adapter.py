@@ -79,13 +79,16 @@ def test_entry1_extracts_listed_posts_and_preserves_aa_whitespace() -> None:
     assert page.article.article_key == "nagaregaiden_entry1"
     assert page.article.canonical_url == "http://yaruyarablog.com/nagaregaiden_entry1.html"
     assert page.article.published_at_raw == "2012-07-28"
-    assert [post.ordinal for post in page.posts] == [1, 2]
-    assert [post.original_number for post in page.posts] == [2, 54]
+    assert [post.ordinal for post in page.posts] == [1, 2, 3]
+    assert [post.original_number for post in page.posts] == [2, 54, 53]
     assert page.posts[0].datetime_raw == "2012/07/28(土) 02:46:09"
     assert page.posts[0].trip == "◆TRIP"
     assert page.posts[0].uid == "ABC123"
     assert page.posts[0].body == "　┌──┐\u00a0\n　│ AA │\n　└──┘\n次の行　"
-    assert page.posts[1].body == "　二件目の本文\n"
+    assert page.posts[1].datetime_raw == "2012/07/28(土) 03:18:34"
+    assert page.posts[1].body == "作者補足"
+    assert page.posts[2].datetime_raw == "2012/07/28(土) 03:15:20"
+    assert page.posts[2].body == "本編側の本文\n"
     assert not any(post.original_number in {901, 902, 903} for post in page.posts)
 
 

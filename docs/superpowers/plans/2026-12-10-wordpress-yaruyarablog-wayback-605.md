@@ -50,7 +50,7 @@
 - [x] `post.py`へ既存FC2 line-header/post分割を共通helperとして移し、FC2 adapterをhelper呼び出しへ置換する。既存テストで同一結果を確認する。
 - [x] 厳格unwrap、元URLcanonical identity、2 layoutの本文境界、関連記事本文の除外を実装し、adapterテストをGREENにする。
 - [x] RegistryとParseService regressionを追加し、旧unsupported parseを保存済みfetchから再利用せず新adapterでparseすることを確認する。
-- [x] 指定SHAの実HTMLをread-onlyで抽出し、第1話42件（実測レス番号2〜53）と第29話36件を確認する。隔離DBで第1話の番号/日時照合→classification→curation作成まで実行し、元DBに差分がないことを確認する。
+- [x] 指定SHAの実HTMLをread-onlyで抽出し、第1話42件（番号2〜54の間に欠番があり、末尾は54→53の掲載順）と第29話36件を確認する。隔離DBで第1話の番号/日時照合→classification→curation作成まで実行し、元DBに差分がないことを確認する。
 - [x] Muse検算済み成果物をread-onlyで探索したが、AAArchive workspace内では所在未確認。内容の再判定や本番登録はしていない。
 - [x] 旧『悪の穴』HTMLは同じhost/path・DOM形式への適用可能性だけをread-onlyで確認する。新parseやmatch/分類/curationは作成しない。
 - [x] FC2/したらば関連と全回帰、lint、format、mypy、コードサイズ、`git diff --check`を実行し、変更をcommitする。
