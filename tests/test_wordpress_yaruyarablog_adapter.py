@@ -107,3 +107,20 @@ def test_entry29_layout_excludes_embedded_navigation_and_comment_content() -> No
     assert page.posts[0].body == "　　本文　\u00a0一行目\n　　二行目"
     assert page.posts[1].body == "末尾の本文 "
     assert not any(post.original_number in {900, 901} for post in page.posts)
+
+
+def test_legacy_single_body_layout_extracts_posts_without_navigation_or_comments() -> None:
+    page = _parse(
+        "wordpress_yaruyarablog_single_body.html",
+        "https://web.archive.org/web/20121117090152id_/"
+        "http://yaruyarablog.com/nagaregaiden_entry5.html",
+    )
+
+    assert page.status == "succeeded"
+    assert page.title == "やる夫は流れついたようです 外伝 第5話"
+    assert page.article is not None
+    assert page.article.published_at_raw == "2012-07-29"
+    assert [post.original_number for post in page.posts] == [232, 233]
+    assert page.posts[0].body == "　┌──┐\n　│ AA │\n　└──┘"
+    assert page.posts[1].body == "二行の本文"
+    assert not any(post.original_number in {901, 902, 903} for post in page.posts)

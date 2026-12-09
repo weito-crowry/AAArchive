@@ -85,13 +85,16 @@ class WordPressYaruyarablogAdapter:
                 ),
             )
 
-        captures = [
-            (article, root)
-            for article in soup.find_all("article")
-            if isinstance(article, Tag)
-            for root in article.select(".aa, #aa")
-            if isinstance(root, Tag)
-        ]
+        captures: list[tuple[Tag, Tag]] = []
+        for article_node in soup.find_all("article"):
+            if not isinstance(article_node, Tag):
+                continue
+            roots = [root for root in article_node.select(".aa, #aa") if isinstance(root, Tag)]
+            if not roots:
+                legacy_root = article_node.find(id="single_body")
+                if isinstance(legacy_root, Tag):
+                    roots = [legacy_root]
+            captures.extend((article_node, root) for root in roots)
         if len(captures) != 1:
             code = "article_body_not_found" if not captures else "article_body_ambiguous"
             message = (
