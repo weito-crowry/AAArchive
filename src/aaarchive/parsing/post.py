@@ -4,11 +4,11 @@ import re
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
-from bs4 import Tag
+from bs4 import BeautifulSoup, Tag
 from bs4.element import NavigableString
 
 from aaarchive.parsing.html import resolved_http_url, text_content
-from aaarchive.parsing.models import PostReference, ThreadIdentity
+from aaarchive.parsing.models import PostObservation, PostReference, ThreadIdentity
 
 _NUMBER = re.compile(r"^\s*(\d{1,9})\s*[：:]?")
 _DATETIME = re.compile(
@@ -19,6 +19,13 @@ _TRIP = re.compile(r"[◆◇][A-Za-z0-9_+./-]+")
 _EMAIL = re.compile(r"<([^<>]+)>")
 _QUOTE = re.compile(r">>\s*(\d+)")
 _URL_NUMBER = re.compile(r"^(\d{1,9})(?:-(\d{1,9}))?$")
+_LINE_POST_HEADER = re.compile(
+    r"^(?P<header>[ \t]*\d{1,9}[ \t]*名前[：:][^\r\n]*"
+    r"(?:投稿日|投稿日時|投稿時間)[：:][^\r\n]*)[ \t]*$",
+    re.MULTILINE,
+)
+_LINE_POST_DATE_LABEL = re.compile(r"(?:投稿日|投稿日時|投稿時間)\s*[：:]")
+_LINE_POST_EMPTY_MAIL_MARKER = re.compile(r"\[\s*\](?=\s*(?:投稿日|投稿日時|投稿時間)\s*[：:])")
 IdentityResolver = Callable[[str], ThreadIdentity | None]
 
 
@@ -70,6 +77,76 @@ def header_fields(
     if uid is not None and uid.lower() in {"sage", "age", "sc"}:
         uid = None
     return number, number_raw, name, trip, email, datetime_raw, uid
+
+
+def line_post_headers(body_text: str) -> tuple[re.Match[str], ...]:
+    """番号・名前・投稿日が同じ行にある転載記事headerを順に返す。"""
+    return tuple(_LINE_POST_HEADER.finditer(body_text))
+
+
+def line_post_observations(
+    soup: BeautifulSoup,
+    body_text: str,
+    headers: tuple[re.Match[str], ...],
+    page_url: str,
+    *,
+    identity_resolver: IdentityResolver,
+) -> tuple[PostObservation, ...]:
+    """既存FC2転載記事と同じ改行境界で本文を分割し、投稿観測を作る。"""
+    posts: list[PostObservation] = []
+    empty_header = soup.new_tag("dt")
+    for index, match in enumerate(headers):
+        header_raw = match.group("header")
+        normalized_header = _LINE_POST_EMPTY_MAIL_MARKER.sub("", header_raw)
+        normalized_header = _LINE_POST_DATE_LABEL.sub(" ", normalized_header, count=1)
+        fields = header_fields(normalized_header, empty_header)
+        body_start = _after_line_break(body_text, match.end())
+        next_header = headers[index + 1] if index + 1 < len(headers) else None
+        body_end = (
+            len(body_text)
+            if next_header is None
+            else _before_line_break(body_text, next_header.start())
+        )
+        body = body_text[body_start:body_end]
+        ordinal = index + 1
+        line_number = body_text.count("\n", 0, match.start()) + 1
+        posts.append(
+            PostObservation(
+                ordinal,
+                fields[0],
+                None if fields[1] is None else str(fields[1]),
+                header_raw,
+                fields[2],
+                fields[3],
+                fields[4],
+                fields[5],
+                None,
+                fields[6],
+                body,
+                f"line:{line_number}",
+                is_deleted(body),
+                post_references(
+                    None,
+                    body,
+                    page_url,
+                    identity_resolver=identity_resolver,
+                ),
+                body_missing=not body,
+            )
+        )
+    return tuple(posts)
+
+
+def _after_line_break(text: str, position: int) -> int:
+    if text.startswith("\r\n", position):
+        return position + 2
+    return position + 1 if text.startswith("\n", position) else position
+
+
+def _before_line_break(text: str, position: int) -> int:
+    if text[:position].endswith("\r\n"):
+        return position - 2
+    return position - 1 if text[:position].endswith("\n") else position
 
 
 def post_locator(header: Tag, ordinal: int) -> str:

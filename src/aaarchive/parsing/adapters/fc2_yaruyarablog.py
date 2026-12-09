@@ -13,21 +13,13 @@ from aaarchive.parsing.models import (
     Diagnostic,
     PageKind,
     ParsePage,
-    PostObservation,
     SourceLinkCandidate,
 )
-from aaarchive.parsing.post import header_fields, is_deleted, post_references
+from aaarchive.parsing.post import line_post_headers, line_post_observations
 
 _HOST = "yaruyarablog.blog.fc2.com"
 _ARTICLE_PATH = re.compile(r"^/blog-entry-(?P<key>\d+)\.html$")
 _CATEGORY_PATH = re.compile(r"^/blog-category-\d+\.html$")
-_POST_HEADER = re.compile(
-    r"^(?P<header>[ \t]*\d{1,9}[ \t]*名前[：:][^\r\n]*"
-    r"(?:投稿日|投稿日時|投稿時間)[：:][^\r\n]*)[ \t]*$",
-    re.MULTILINE,
-)
-_POST_DATE_LABEL = re.compile(r"(?:投稿日|投稿日時|投稿時間)\s*[：:]")
-_EMPTY_MAIL_MARKER = re.compile(r"\[\s*\](?=\s*(?:投稿日|投稿日時|投稿時間)\s*[：:])")
 _EPISODE_SUFFIX = re.compile(r"\s+第\d+話(?:\s|$)")
 
 
@@ -80,7 +72,7 @@ class FC2YaruyarablogAdapter:
             if not isinstance(content_root, Tag):
                 continue
             body_text = text_content(content_root)
-            headers = tuple(_POST_HEADER.finditer(body_text))
+            headers = line_post_headers(body_text)
             if headers:
                 candidates.append((entry, content_root, headers))
 
@@ -125,7 +117,13 @@ class FC2YaruyarablogAdapter:
             )
 
         body_text = text_content(content_root)
-        posts = _posts(soup, body_text, headers, page_url)
+        posts = line_post_observations(
+            soup,
+            body_text,
+            headers,
+            page_url,
+            identity_resolver=thread_identity_from_url,
+        )
         article_url = _canonical_article_url(soup, page_url, article_key)
         source_links, original_thread_url = _source_links(entry, content_root, title, page_url)
         article = ArticleObservation(
@@ -156,68 +154,6 @@ class FC2YaruyarablogAdapter:
             return None
         match = _ARTICLE_PATH.fullmatch(parts.path)
         return None if match is None else match.group("key")
-
-
-def _posts(
-    soup: BeautifulSoup,
-    body_text: str,
-    headers: tuple[re.Match[str], ...],
-    page_url: str,
-) -> tuple[PostObservation, ...]:
-    posts: list[PostObservation] = []
-    empty_header = soup.new_tag("dt")
-    for index, match in enumerate(headers):
-        header_raw = match.group("header")
-        normalized_header = _EMPTY_MAIL_MARKER.sub("", header_raw)
-        normalized_header = _POST_DATE_LABEL.sub(" ", normalized_header, count=1)
-        fields = header_fields(normalized_header, empty_header)
-        body_start = _after_line_break(body_text, match.end())
-        next_header = headers[index + 1] if index + 1 < len(headers) else None
-        body_end = (
-            len(body_text)
-            if next_header is None
-            else _before_line_break(body_text, next_header.start())
-        )
-        body = body_text[body_start:body_end]
-        ordinal = index + 1
-        line_number = body_text.count("\n", 0, match.start()) + 1
-        posts.append(
-            PostObservation(
-                ordinal,
-                fields[0],
-                None if fields[1] is None else str(fields[1]),
-                header_raw,
-                fields[2],
-                fields[3],
-                fields[4],
-                fields[5],
-                None,
-                fields[6],
-                body,
-                f"line:{line_number}",
-                is_deleted(body),
-                post_references(
-                    None,
-                    body,
-                    page_url,
-                    identity_resolver=thread_identity_from_url,
-                ),
-                body_missing=not body,
-            )
-        )
-    return tuple(posts)
-
-
-def _after_line_break(text: str, position: int) -> int:
-    if text.startswith("\r\n", position):
-        return position + 2
-    return position + 1 if text.startswith("\n", position) else position
-
-
-def _before_line_break(text: str, position: int) -> int:
-    if text[:position].endswith("\r\n"):
-        return position - 2
-    return position - 1 if text[:position].endswith("\n") else position
 
 
 def _source_links(

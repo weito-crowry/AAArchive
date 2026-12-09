@@ -50,12 +50,14 @@ def test_default_registry_keeps_index_and_article_hosts_separate() -> None:
         "r401",
         "fc2_yarucha",
         "fc2_yaruyarablog",
+        "wordpress_yaruyarablog",
         "yaruobook",
         "yarufox",
     }
     assert adapters["r401"].page_kinds == ("aggregator_index",)
     assert adapters["fc2_yarucha"].page_kinds == ("aggregator_article",)
     assert adapters["fc2_yaruyarablog"].page_kinds == ("aggregator_article",)
+    assert adapters["wordpress_yaruyarablog"].page_kinds == ("aggregator_article",)
     assert adapters["yaruobook"].page_kinds == ("aggregator_index", "aggregator_article")
     assert adapters["yarufox"].page_kinds == ("thread",)
     assert isinstance(registry.by_id("fc2_yarucha"), FC2ArticleAdapter)
@@ -216,3 +218,34 @@ def test_yaruyarablog_parse_flows_through_default_registry_and_repository(tmp_pa
     assert page is not None and page.article is not None
     assert page.article.title == "やる夫は流れついたようです 第1話"
     assert [post.original_number for post in page.posts] == [1, 7]
+
+
+def test_saved_wayback_fetch_reparses_after_an_unsupported_result(tmp_path: Path) -> None:
+    url = (
+        "https://web.archive.org/web/20120806204554id_/"
+        "http://yaruyarablog.com/nagaregaiden_entry1.html"
+    )
+    fixture = Path(__file__).parent / "fixtures" / "wordpress_yaruyarablog_entry1.html"
+    content = fixture.read_bytes()
+    workspace, fetch = _workspace_with_fetch(tmp_path, url, content)
+
+    unsupported = ParseService(workspace, AdapterRegistry(())).parse_fetch(fetch.id)
+    reparsed = ParseService(workspace).parse_fetch(fetch.id)
+    page = ParseRepository(workspace).get_page(reparsed.record.id, include_body=True)
+
+    assert unsupported.record.status == "unsupported"
+    assert unsupported.record.record_count == 0
+    assert reparsed.record.id != unsupported.record.id
+    assert reparsed.reused is False
+    assert reparsed.record.adapter_id == "wordpress_yaruyarablog"
+    assert reparsed.record.status == "succeeded"
+    assert reparsed.record.fetch_id == fetch.id
+    assert reparsed.record.requested_url == url
+    assert reparsed.record.final_url == url
+    assert reparsed.record.artifact_sha256 == fetch.artifact_sha256
+    saved_fetch = workspace.get_fetch(fetch.id)
+    assert saved_fetch is not None
+    assert saved_fetch.finished_at == fetch.finished_at
+    assert page is not None and page.article is not None
+    assert page.article.canonical_url == "http://yaruyarablog.com/nagaregaiden_entry1.html"
+    assert page.article.canonical_url != reparsed.record.final_url

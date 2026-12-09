@@ -89,6 +89,7 @@ def test_adapters_list_and_project_migrate_emit_json(
         "r401",
         "fc2_yarucha",
         "fc2_yaruyarablog",
+        "wordpress_yaruyarablog",
         "yaruobook",
         "yarufox",
     }
