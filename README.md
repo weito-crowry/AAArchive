@@ -309,6 +309,14 @@ I6-A exportは全active episodeに1つのmanifestとepisode順の`episode-NNNN.j
 
 同作品リンクは別URLで9話記事と1つの「まとめ」記事があり、現在記事の前後ナビゲーションに重複する話記事リンクも候補観測として残す。カテゴリリンクを1件抽出したが、そのリンク先は未取得で目次としての内容・網羅性は未確認。記事公開日時も保存HTMLからは確認できなかった。既存parse ID 1の`unsupported`結果は更新せず、実作品HTML・AA本文・DBはGitに含めない。回帰fixtureは実HTMLのDOM形状を縮約・合成している。
 
+## やる夫たちのいる日常（yaruonichijou.com）I2 adapter
+
+`fc2_yaruonichijou` revision 1は、正確なhost `yaruonichijou.com` の`/blog-entry-<記事番号>.html`だけを記事として認識する。`.ently_outline .ently_text`内の`.aa`を投稿候補領域とし、共通の`番号 名前：... 投稿日：...`headerに加えて、`番号：語り人 ... 日時 ID`形式も投稿headerとして解析する。投稿本文は`.aa`ごとに分け、`br`、全角空白、NBSPを含む字面を保持する。記事外の広告、コメント、`.relate_dl`等は投稿や同記事候補へ含めない。
+
+記事名は`.ently_title`、canonical URLは`link[rel=canonical]`または同じ記事番号を示す`og:url`、公開日時は記事メタデータや日時要素から取得する。目次形式の記事では`.ently_text`内の同host記事リンクを`related_episode_candidate`として残し、投稿headerがないことを診断付きpartialで示す。原作thread候補は記事内リンクが既存したらばidentityとして認識された場合だけ記録し、引用`>>番号`は共通処理で投稿参照として保持する。`/archives.html`等のサイト一覧・カテゴリページは今回の対象外である。別hostのFC2 URLはadapter URLや目次候補として認識しない。
+
+2026-12-14に通常HTTPでread-only smokeを実施した。指定記事`blog-entry-27649.html`はHTTP 200、UTF-8、635,254 bytes。`og:url`をcanonicalとして採用し、公開日時は確認できず、記事本文から投稿headerは0件、同host記事候補は389件、原作thread候補は0件で`listed_post_boundaries_not_found`付きpartialとなった。同サイトの投稿記事`blog-entry-26650.html`は72件（番号1655〜1773）、本文欠落0件、したらばthread候補1件。別形式の`blog-entry-27648.html`は5件（番号4210〜4216の範囲）で、小数秒付き日時と本文を保持した。取得HTMLやDBへの書き込みは行っていない。
+
 ## やる夫FOX過去ログ（yarufox.sakura.ne.jp）I2 adapter
 
 `yarufox` adapter revision 1は、確認した`https://yarufox.sakura.ne.jp/FOX/kako/{4桁}/{5桁}/{10桁}.html`形式の過去ログthreadを解析する。2つのディレクトリ値がthread IDの先頭4桁・5桁と一致するURLだけを認識し、identityを`provider=yarufox`、`board_key=FOX`、`thread_key=<10桁ID>`として保存する。query/fragmentはidentityから除き、canonical URLはHTTPSの保存パスとする。

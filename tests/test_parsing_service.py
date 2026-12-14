@@ -49,6 +49,7 @@ def test_default_registry_keeps_index_and_article_hosts_separate() -> None:
         "shitaraba",
         "r401",
         "fc2_yarucha",
+        "fc2_yaruonichijou",
         "fc2_yaruyarablog",
         "wordpress_yaruyarablog",
         "yaruobook",
@@ -57,6 +58,7 @@ def test_default_registry_keeps_index_and_article_hosts_separate() -> None:
     assert adapters["r401"].page_kinds == ("aggregator_index",)
     assert adapters["fc2_yarucha"].page_kinds == ("aggregator_article",)
     assert adapters["fc2_yaruyarablog"].page_kinds == ("aggregator_article",)
+    assert adapters["fc2_yaruonichijou"].page_kinds == ("aggregator_article",)
     assert adapters["wordpress_yaruyarablog"].page_kinds == ("aggregator_article",)
     assert adapters["yaruobook"].page_kinds == ("aggregator_index", "aggregator_article")
     assert adapters["yarufox"].page_kinds == ("thread",)
