@@ -19,7 +19,7 @@ from aaarchive.parsing.repository import ParseRepository
 from aaarchive.raw_store import RawStore
 from aaarchive.workspace import Workspace
 
-_DECODER_REVISION = "1"
+_DECODER_REVISION = "2"
 
 
 class ParseService:

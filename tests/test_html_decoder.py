@@ -15,6 +15,17 @@ def test_html_decoder_records_euc_jp_meta_source() -> None:
     assert decoded.warnings == ()
 
 
+def test_shift_jis_meta_falls_back_to_cp932_extension_without_data_loss() -> None:
+    html = '<meta charset="Shift_JIS"><p>①「日本語」</p>'
+
+    decoded = decode_html_detailed(html.encode("cp932"))
+
+    assert decoded.text == html
+    assert decoded.encoding == "cp932"
+    assert decoded.source == "meta"
+    assert decoded.warnings == ()
+
+
 def test_explicit_encoding_precedes_conflicting_http_hint() -> None:
     content = "<p>したらば</p>".encode("cp932")
 

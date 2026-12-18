@@ -47,6 +47,7 @@ def test_default_registry_keeps_index_and_article_hosts_separate() -> None:
 
     assert set(adapters) == {
         "shitaraba",
+        "shaberup_wizdom",
         "r401",
         "fc2_yarucha",
         "fc2_yaruonichijou",
@@ -56,6 +57,7 @@ def test_default_registry_keeps_index_and_article_hosts_separate() -> None:
         "yarufox",
     }
     assert adapters["r401"].page_kinds == ("aggregator_index",)
+    assert adapters["shaberup_wizdom"].page_kinds == ("thread",)
     assert adapters["fc2_yarucha"].page_kinds == ("aggregator_article",)
     assert adapters["fc2_yaruyarablog"].page_kinds == ("aggregator_article",)
     assert adapters["fc2_yaruonichijou"].page_kinds == ("aggregator_article",)

@@ -172,16 +172,17 @@ def decode_html_detailed(
             continue
         if canonical in seen:
             continue
-        seen.add(canonical)
-        try:
-            return HTMLDecodeResult(
-                content.decode(canonical, errors="strict"),
-                canonical,
-                source,
-                tuple(warnings),
-            )
-        except LookupError, UnicodeDecodeError:
-            warnings.append(f"{source}_charset_decode_failed")
+        codecs_to_try = (canonical, "cp932") if canonical == "shift_jis" else (canonical,)
+        for candidate in codecs_to_try:
+            if candidate in seen:
+                continue
+            seen.add(candidate)
+            try:
+                text = content.decode(candidate, errors="strict")
+            except LookupError, UnicodeDecodeError:
+                continue
+            return HTMLDecodeResult(text, candidate, source, tuple(warnings))
+        warnings.append(f"{source}_charset_decode_failed")
 
     try:
         return HTMLDecodeResult(

@@ -86,6 +86,7 @@ def test_adapters_list_and_project_migrate_emit_json(
     assert adapters["status"] == "succeeded"
     assert {item["adapter_id"] for item in adapters["adapters"]} == {
         "shitaraba",
+        "shaberup_wizdom",
         "r401",
         "fc2_yarucha",
         "fc2_yaruonichijou",

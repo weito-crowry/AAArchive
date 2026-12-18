@@ -6,6 +6,7 @@ from aaarchive.parsing.adapters.fc2 import FC2ArticleAdapter
 from aaarchive.parsing.adapters.fc2_yaruonichijou import FC2YaruonichijouAdapter
 from aaarchive.parsing.adapters.fc2_yaruyarablog import FC2YaruyarablogAdapter
 from aaarchive.parsing.adapters.r401 import R401IndexAdapter
+from aaarchive.parsing.adapters.shaberup_wizdom import ShaberupWizdomAdapter
 from aaarchive.parsing.adapters.shitaraba import ShitarabaAdapter
 from aaarchive.parsing.adapters.wordpress_yaruyarablog import WordPressYaruyarablogAdapter
 from aaarchive.parsing.adapters.yarufox import YarufoxAdapter
@@ -106,6 +107,7 @@ def default_adapter_registry() -> AdapterRegistry:
     return AdapterRegistry(
         (
             ShitarabaAdapter(),
+            ShaberupWizdomAdapter(),
             R401IndexAdapter(),
             FC2ArticleAdapter(),
             FC2YaruyarablogAdapter(),
